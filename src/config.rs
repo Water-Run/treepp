@@ -7,7 +7,7 @@
 //!
 //! File: src/config.rs
 //! Author: WaterRun
-//! Date: 2026-01-22
+//! Date: 2026-06-03
 
 #![forbid(unsafe_code)]
 
@@ -343,7 +343,8 @@ pub enum PathMode {
 /// let opts = ScanOptions::default();
 /// assert_eq!(opts.max_depth, None);
 /// assert!(!opts.show_files);
-/// assert_eq!(opts.thread_count.get(), 8);
+/// assert_eq!(opts.thread_count.get(), 32);
+/// assert!(opts.auto_exclude);
 /// assert!(!opts.respect_gitignore);
 /// assert!(!opts.show_hidden);
 /// ```
@@ -357,12 +358,14 @@ pub struct ScanOptions {
     pub thread_count: NonZeroUsize,
     /// Whether to respect `.gitignore` rules.
     pub respect_gitignore: bool,
+    /// Whether to exclude common generated/cache directories by name.
+    pub auto_exclude: bool,
     /// Whether to show hidden files (Windows hidden attribute).
     pub show_hidden: bool,
 }
 
 impl Default for ScanOptions {
-    /// Creates default scan options with 8 threads and no file display.
+    /// Creates default scan options with 32 threads and no file display.
     ///
     /// # Examples
     ///
@@ -370,15 +373,16 @@ impl Default for ScanOptions {
     /// use treepp::config::ScanOptions;
     ///
     /// let opts = ScanOptions::default();
-    /// assert_eq!(opts.thread_count.get(), 8);
+    /// assert_eq!(opts.thread_count.get(), 32);
     /// assert!(!opts.show_hidden);
     /// ```
     fn default() -> Self {
         Self {
             max_depth: None,
             show_files: false,
-            thread_count: NonZeroUsize::new(8).expect("8 is non-zero"),
+            thread_count: NonZeroUsize::new(32).expect("32 is non-zero"),
             respect_gitignore: false,
+            auto_exclude: true,
             show_hidden: false,
         }
     }
@@ -396,7 +400,6 @@ impl Default for ScanOptions {
 /// let opts = MatchOptions::default();
 /// assert!(opts.include_patterns.is_empty());
 /// assert!(opts.exclude_patterns.is_empty());
-/// assert!(!opts.prune_empty);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MatchOptions {
@@ -746,8 +749,9 @@ impl Config {
             return Err(ConfigError::ConflictingOptions {
                 opt_a: "--silent".to_string(),
                 opt_b: "(no --output)".to_string(),
-                reason: "Silent mode requires an output file; otherwise no output will be produced."
-                    .to_string(),
+                reason:
+                    "Silent mode requires an output file; otherwise no output will be produced."
+                        .to_string(),
             });
         }
 
@@ -770,8 +774,8 @@ impl Config {
                     opt_a: format!("--output (format: {:?})", format),
                     opt_b: "(no --batch)".to_string(),
                     reason:
-                    "Structured output formats (JSON/YAML/TOML) require batch mode (--batch)."
-                        .to_string(),
+                        "Structured output formats (JSON/YAML/TOML) require batch mode (--batch)."
+                            .to_string(),
                 });
             }
         }
@@ -933,7 +937,10 @@ mod tests {
         #[test]
         fn vertical_and_indent_have_matching_widths() {
             let unicode = CharsetMode::Unicode;
-            assert_eq!(unicode.vertical().chars().count(), unicode.indent().chars().count());
+            assert_eq!(
+                unicode.vertical().chars().count(),
+                unicode.indent().chars().count()
+            );
 
             let ascii = CharsetMode::Ascii;
             assert_eq!(ascii.vertical().len(), ascii.indent().len());
@@ -968,8 +975,9 @@ mod tests {
             let opts = ScanOptions::default();
             assert_eq!(opts.max_depth, None);
             assert!(!opts.show_files);
-            assert_eq!(opts.thread_count.get(), 8);
+            assert_eq!(opts.thread_count.get(), 32);
             assert!(!opts.respect_gitignore);
+            assert!(opts.auto_exclude);
         }
 
         #[test]
@@ -985,6 +993,7 @@ mod tests {
                 show_files: true,
                 thread_count: NonZeroUsize::new(4).unwrap(),
                 respect_gitignore: true,
+                auto_exclude: true,
                 show_hidden: false,
             };
             let cloned = opts.clone();
@@ -994,7 +1003,6 @@ mod tests {
 
     mod match_options_tests {
         use super::*;
-
 
         #[test]
         fn clone_produces_equal_copy() {
@@ -1090,23 +1098,29 @@ mod tests {
 
         #[test]
         fn returns_true_for_help() {
-            let mut config = Config::default();
-            config.show_help = true;
+            let config = Config {
+                show_help: true,
+                ..Default::default()
+            };
             assert!(config.is_info_only());
         }
 
         #[test]
         fn returns_true_for_version() {
-            let mut config = Config::default();
-            config.show_version = true;
+            let config = Config {
+                show_version: true,
+                ..Default::default()
+            };
             assert!(config.is_info_only());
         }
 
         #[test]
         fn returns_true_for_both() {
-            let mut config = Config::default();
-            config.show_help = true;
-            config.show_version = true;
+            let config = Config {
+                show_help: true,
+                show_version: true,
+                ..Default::default()
+            };
             assert!(config.is_info_only());
         }
     }
@@ -1216,8 +1230,7 @@ mod tests {
         fn canonicalizes_relative_path() {
             let config = Config::with_root(PathBuf::from("src"));
             let result = config.validate();
-            if result.is_ok() {
-                let validated = result.unwrap();
+            if let Ok(validated) = result {
                 assert!(validated.root_path.is_absolute());
                 assert!(validated.root_path.ends_with("src"));
             }
@@ -1229,8 +1242,10 @@ mod tests {
 
         #[test]
         fn infers_json_format() {
-            let mut config = Config::default();
-            config.batch_mode = true;
+            let mut config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
             config.output.output_path = Some(PathBuf::from("tree.json"));
             let validated = config.validate().unwrap();
             assert_eq!(validated.output.format, OutputFormat::Json);
@@ -1238,8 +1253,10 @@ mod tests {
 
         #[test]
         fn infers_yaml_from_yml() {
-            let mut config = Config::default();
-            config.batch_mode = true;
+            let mut config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
             config.output.output_path = Some(PathBuf::from("tree.yml"));
             let validated = config.validate().unwrap();
             assert_eq!(validated.output.format, OutputFormat::Yaml);
@@ -1247,8 +1264,10 @@ mod tests {
 
         #[test]
         fn infers_yaml_from_yaml() {
-            let mut config = Config::default();
-            config.batch_mode = true;
+            let mut config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
             config.output.output_path = Some(PathBuf::from("tree.yaml"));
             let validated = config.validate().unwrap();
             assert_eq!(validated.output.format, OutputFormat::Yaml);
@@ -1256,8 +1275,10 @@ mod tests {
 
         #[test]
         fn infers_toml_format() {
-            let mut config = Config::default();
-            config.batch_mode = true;
+            let mut config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
             config.output.output_path = Some(PathBuf::from("tree.toml"));
             let validated = config.validate().unwrap();
             assert_eq!(validated.output.format, OutputFormat::Toml);
@@ -1292,7 +1313,10 @@ mod tests {
             config.output.output_path = Some(PathBuf::from("tree_output"));
             let result = config.validate();
             assert!(result.is_err());
-            assert!(matches!(result.unwrap_err(), ConfigError::UnknownOutputFormat { .. }));
+            assert!(matches!(
+                result.unwrap_err(),
+                ConfigError::UnknownOutputFormat { .. }
+            ));
         }
     }
 
@@ -1460,8 +1484,10 @@ mod tests {
 
         #[test]
         fn can_be_enabled() {
-            let mut config = Config::default();
-            config.batch_mode = true;
+            let config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
             assert!(config.batch_mode);
         }
     }
@@ -1471,8 +1497,10 @@ mod tests {
 
         #[test]
         fn all_options_enabled_validates() {
-            let mut config = Config::default();
-            config.batch_mode = true;
+            let mut config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
             config.scan.show_files = true;
             config.scan.max_depth = Some(10);
             config.scan.respect_gitignore = true;
@@ -1648,11 +1676,8 @@ mod tests {
         #[test]
         fn multiple_patterns_are_valid() {
             let mut config = Config::default();
-            config.matching.include_patterns = vec![
-                "*.rs".to_string(),
-                "*.toml".to_string(),
-                "*.md".to_string(),
-            ];
+            config.matching.include_patterns =
+                vec!["*.rs".to_string(), "*.toml".to_string(), "*.md".to_string()];
             config.matching.exclude_patterns = vec![
                 "target".to_string(),
                 "node_modules".to_string(),

@@ -99,8 +99,9 @@ Options:
   --silent, -l, /SI           Silent mode (requires --output)
   --output, -o, /O <FILE>     Write output to a file (.txt, .json, .yml, .toml)
                               Note: JSON/YAML/TOML formats require --batch
-  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 8)
+  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 32)
   --gitignore, -g, /G         Respect .gitignore
+  --no-auto-exclude, /NAE     Disable default generated/cache directory exclusions
 
 More info: https://github.com/Water-Run/treepp
 ```

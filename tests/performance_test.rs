@@ -17,7 +17,7 @@
 //!
 //! File: tests/performance_test.rs
 //! Author: WaterRun
-//! Date: 2026-02-06
+//! Date: 2026-06-03
 
 use std::env;
 use std::fs::{self, File};
@@ -368,13 +368,13 @@ fn create_large_test_dir() -> TempDir {
                     .join("tests/unit")
                     .join(format!("test_unit_{}.rs", j)),
             )
-                .unwrap();
+            .unwrap();
             File::create(
                 module
                     .join("tests/integration")
                     .join(format!("test_int_{}.rs", j)),
             )
-                .unwrap();
+            .unwrap();
         }
 
         File::create(module.join("Cargo.toml")).unwrap();
@@ -416,12 +416,7 @@ fn create_many_files_dir() -> TempDir {
 
     fs::create_dir(dir.path().join("files")).unwrap();
     for i in 0..500 {
-        File::create(
-            dir.path()
-                .join("files")
-                .join(format!("file_{:04}.txt", i)),
-        )
-            .unwrap();
+        File::create(dir.path().join("files").join(format!("file_{:04}.txt", i))).unwrap();
     }
 
     dir
@@ -448,6 +443,61 @@ fn create_gitignore_test_dir() -> TempDir {
     File::create(dir.path().join("error.log")).unwrap();
     File::create(dir.path().join("target/debug/app.exe")).unwrap();
     File::create(dir.path().join("node_modules/package/index.js")).unwrap();
+
+    dir
+}
+
+/// Creates a realistic mixed monorepo with generated/cache directories.
+fn create_realistic_monorepo_dir() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("crates/core/src")).unwrap();
+    fs::create_dir_all(root.join("crates/core/target/debug/deps")).unwrap();
+    fs::create_dir_all(root.join("apps/web/src/components")).unwrap();
+    fs::create_dir_all(root.join("apps/web/node_modules/pkg")).unwrap();
+    fs::create_dir_all(root.join("apps/web/.next/cache")).unwrap();
+    fs::create_dir_all(root.join("services/api/app")).unwrap();
+    fs::create_dir_all(root.join("services/api/__pycache__")).unwrap();
+    fs::create_dir_all(root.join("services/api/.pytest_cache/v/cache")).unwrap();
+    fs::create_dir_all(root.join(".git/objects/pack")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+
+    File::create(root.join("Cargo.toml")).unwrap();
+    File::create(root.join("package.json")).unwrap();
+    File::create(root.join("pyproject.toml")).unwrap();
+    File::create(root.join("README.md")).unwrap();
+    File::create(root.join("crates/core/src/lib.rs")).unwrap();
+    File::create(root.join("apps/web/src/app.tsx")).unwrap();
+    File::create(root.join("apps/web/src/components/button.tsx")).unwrap();
+    File::create(root.join("services/api/app/main.py")).unwrap();
+    File::create(root.join("docs/architecture.md")).unwrap();
+
+    for i in 0..400 {
+        File::create(
+            root.join("crates/core/target/debug/deps")
+                .join(format!("artifact_{i:04}.rlib")),
+        )
+        .unwrap();
+        File::create(
+            root.join("apps/web/node_modules/pkg")
+                .join(format!("module_{i:04}.js")),
+        )
+        .unwrap();
+    }
+
+    for i in 0..150 {
+        File::create(
+            root.join("apps/web/.next/cache")
+                .join(format!("page_{i:04}.json")),
+        )
+        .unwrap();
+        File::create(
+            root.join("services/api/__pycache__")
+                .join(format!("main_{i:04}.pyc")),
+        )
+        .unwrap();
+    }
 
     dir
 }
@@ -773,8 +823,7 @@ mod feature_tests {
             "combined /F /S /DT /HR /RP",
         );
 
-        let change =
-            ((combined.duration_ms - baseline.duration_ms) / baseline.duration_ms) * 100.0;
+        let change = ((combined.duration_ms - baseline.duration_ms) / baseline.duration_ms) * 100.0;
         println!(
             "Combined features impact: {:.2} ms -> {:.2} ms ({:+.1}%)",
             baseline.duration_ms, combined.duration_ms, change
@@ -798,6 +847,21 @@ mod feature_tests {
         println!(
             "All features impact: {:.2} ms -> {:.2} ms ({:+.1}%)",
             baseline.duration_ms, all_features.duration_ms, change
+        );
+    }
+
+    /// Tests default auto-exclude mode against full traversal on a realistic repository.
+    #[test]
+    fn benchmark_auto_exclude_realistic_monorepo() {
+        let dir = create_realistic_monorepo_dir();
+
+        let full = benchmark_treepp(dir.path(), &["/F", "/NB", "/NAE"], "/F /NB /NAE");
+        let auto = benchmark_treepp(dir.path(), &["/F", "/NB"], "/F /NB");
+
+        let speedup = full.duration_ms / auto.duration_ms;
+        println!(
+            "Auto-exclude realistic monorepo: full={:.2}ms, auto={:.2}ms, speedup={:.2}x",
+            full.duration_ms, auto.duration_ms, speedup
         );
     }
 }
@@ -943,6 +1007,41 @@ mod comparative_tests {
             "Many files: native={:.2}ms, treepp={:.2}ms, speedup={:.2}x",
             native.duration_ms, treepp.duration_ms, speedup
         );
+    }
+
+    /// Compares default and native-compatible traversal on a realistic monorepo.
+    #[test]
+    fn compare_realistic_monorepo_modes() {
+        let dir = create_realistic_monorepo_dir();
+
+        let native = benchmark_native_tree(dir.path(), &["/F"], "tree /F (native)");
+        let compatible = benchmark_treepp(dir.path(), &["/F", "/NB", "/NAE"], "treepp /F /NB /NAE");
+        let default = benchmark_treepp(dir.path(), &["/F", "/NB"], "treepp /F /NB");
+        let batch = benchmark_treepp(dir.path(), &["/F", "/NB", "/B"], "treepp /F /NB /B");
+
+        let mut report = BenchmarkReport::new("Realistic Monorepo Modes");
+        report.add(BenchmarkResult::with_baseline(
+            "tree /F (Windows Native)",
+            native.duration_ms,
+            native.duration_ms,
+        ));
+        report.add(BenchmarkResult::with_baseline(
+            "treepp /F /NB /NAE",
+            compatible.duration_ms,
+            native.duration_ms,
+        ));
+        report.add(BenchmarkResult::with_baseline(
+            "treepp /F /NB",
+            default.duration_ms,
+            native.duration_ms,
+        ));
+        report.add(BenchmarkResult::with_baseline(
+            "treepp /F /NB /B",
+            batch.duration_ms,
+            native.duration_ms,
+        ));
+
+        println!("{}", report.to_markdown_table());
     }
 
     /// Compares on .cargo directory (real world).
@@ -1194,10 +1293,7 @@ mod full_benchmark {
                 "/F /S /DT /HR /RP /FP",
             ),
             (&["/F", "/NB", "/B"][..], "/F /NB /B"),
-            (
-                &["/F", "/NB", "/B", "/S", "/DT"][..],
-                "/F /NB /B /S /DT",
-            ),
+            (&["/F", "/NB", "/B", "/S", "/DT"][..], "/F /NB /B /S /DT"),
         ];
 
         let mut report = BenchmarkReport::new("Combined Features Performance");
@@ -1294,7 +1390,7 @@ mod stress_tests {
                         .join("tests/integration")
                         .join(format!("int_test_{}.rs", j)),
                 )
-                    .unwrap();
+                .unwrap();
             }
 
             File::create(module.join("Cargo.toml")).unwrap();

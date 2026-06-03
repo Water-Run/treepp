@@ -250,10 +250,10 @@ fn tree_to_dir_node(node: &TreeNode, config: &Config) -> DirNode {
         dir_node.disk_usage = node.disk_usage;
     }
 
-    if config.render.show_date {
-        if let Some(ref modified) = node.metadata.modified {
-            dir_node.modified = Some(crate::render::format_datetime(modified));
-        }
+    if config.render.show_date
+        && let Some(ref modified) = node.metadata.modified
+    {
+        dir_node.modified = Some(crate::render::format_datetime(modified));
     }
 
     let (files, dirs): (Vec<_>, Vec<_>) = node
@@ -307,19 +307,16 @@ fn tree_to_detailed_content(
                 file_obj.insert("name".to_string(), Value::String(file.name.clone()));
 
                 if config.render.show_size {
-                    file_obj.insert(
-                        "size".to_string(),
-                        Value::Number(file.metadata.size.into()),
-                    );
+                    file_obj.insert("size".to_string(), Value::Number(file.metadata.size.into()));
                 }
 
-                if config.render.show_date {
-                    if let Some(ref modified) = file.metadata.modified {
-                        file_obj.insert(
-                            "modified".to_string(),
-                            Value::String(crate::render::format_datetime(modified)),
-                        );
-                    }
+                if config.render.show_date
+                    && let Some(ref modified) = file.metadata.modified
+                {
+                    file_obj.insert(
+                        "modified".to_string(),
+                        Value::String(crate::render::format_datetime(modified)),
+                    );
                 }
 
                 files.push(Value::Object(file_obj));
@@ -1115,8 +1112,10 @@ mod tests {
     #[test]
     fn should_serialize_json_with_file_size_when_enabled() {
         let tree = create_test_tree();
-        let mut config = Config::default();
-        config.batch_mode = true;
+        let mut config = Config {
+            batch_mode: true,
+            ..Default::default()
+        };
         config.scan.show_files = true;
         config.render.show_size = true;
 
@@ -1131,8 +1130,10 @@ mod tests {
         let mut tree = create_test_tree();
         tree.compute_disk_usage();
 
-        let mut config = Config::default();
-        config.batch_mode = true;
+        let mut config = Config {
+            batch_mode: true,
+            ..Default::default()
+        };
         config.scan.show_files = true;
         config.render.show_disk_usage = true;
 
@@ -1542,8 +1543,10 @@ mod tests {
         let mut tree = create_test_tree();
         tree.compute_disk_usage();
 
-        let mut config = Config::default();
-        config.batch_mode = true;
+        let mut config = Config {
+            batch_mode: true,
+            ..Default::default()
+        };
         config.render.show_disk_usage = true;
 
         let output = create_structured_output(&tree, &config);

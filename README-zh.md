@@ -39,7 +39,7 @@ treepp /v
 有输出:  
 
 ```plaintext
-tree++ version 0.4.0
+tree++ version 0.5.0
 
 A Much Better Windows tree Command.
 
@@ -79,7 +79,8 @@ treepp /f
 | `--silent` `-l` `/SI`         | 终端静默(结合`output`指令使用)                       |
 | `--output` `-o` `/O`          | 将结果输出至文件(`.txt`, `.json`, `.yml`, `.toml`) |
 | `--batch` `-b` `/B`           | 使用批处理模式                                    |
-| `--thread` `-t` `/T`          | 扫描线程数(批处理模式, 默认8线程)                        |
+| `--thread` `-t` `/T`          | 扫描线程数(批处理模式, 默认32线程)                       |
 | `--gitignore` `-g` `/G`       | 遵循`.gitignore`                             |
+| `--no-auto-exclude` `/NAE`    | 关闭默认生成物/缓存目录排除                         |
 
 > 完整参数集参阅: [tree++参数集文档](./OPTIONS-zh.md)

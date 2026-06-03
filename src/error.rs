@@ -957,7 +957,7 @@ mod tests {
 
     #[test]
     fn scan_error_from_io_other_creates_read_dir_failed() {
-        let io_err = io::Error::new(ErrorKind::Other, "some error");
+        let io_err = io::Error::other("some error");
         let path = PathBuf::from("/some/path");
         let scan_err = ScanError::from_io_error(io_err, path.clone());
 
@@ -1179,7 +1179,7 @@ mod tests {
     fn output_error_write_failed_formats_correctly() {
         let err = OutputError::WriteFailed {
             path: PathBuf::from("output.txt"),
-            source: io::Error::new(ErrorKind::Other, "disk full"),
+            source: io::Error::other("disk full"),
         };
         let msg = err.to_string();
         assert!(msg.contains("output.txt"));
@@ -1223,7 +1223,7 @@ mod tests {
     fn is_recoverable_returns_true_for_metadata_failed() {
         let err = ScanError::MetadataFailed {
             path: PathBuf::from("/test"),
-            source: io::Error::new(ErrorKind::Other, "test"),
+            source: io::Error::other("test"),
         };
         assert!(is_recoverable(&err));
     }
@@ -1257,7 +1257,7 @@ mod tests {
     fn is_recoverable_returns_false_for_read_dir_failed() {
         let err = ScanError::ReadDirFailed {
             path: PathBuf::from("/test"),
-            source: io::Error::new(ErrorKind::Other, "test"),
+            source: io::Error::other("test"),
         };
         assert!(!is_recoverable(&err));
     }
@@ -1266,14 +1266,14 @@ mod tests {
     fn is_recoverable_returns_false_for_canonicalize_failed() {
         let err = ScanError::CanonicalizeFailed {
             path: PathBuf::from("/test"),
-            source: io::Error::new(ErrorKind::Other, "test"),
+            source: io::Error::other("test"),
         };
         assert!(!is_recoverable(&err));
     }
 
     #[test]
     fn scan_error_read_dir_failed_preserves_source() {
-        let io_err = io::Error::new(ErrorKind::Other, "underlying error");
+        let io_err = io::Error::other("underlying error");
         let err = ScanError::ReadDirFailed {
             path: PathBuf::from("/test"),
             source: io_err,
@@ -1285,7 +1285,7 @@ mod tests {
 
     #[test]
     fn scan_error_metadata_failed_preserves_source() {
-        let io_err = io::Error::new(ErrorKind::Other, "metadata error");
+        let io_err = io::Error::other("metadata error");
         let err = ScanError::MetadataFailed {
             path: PathBuf::from("/test"),
             source: io_err,
@@ -1321,7 +1321,7 @@ mod tests {
 
     #[test]
     fn output_error_write_failed_preserves_source() {
-        let io_err = io::Error::new(ErrorKind::Other, "write error");
+        let io_err = io::Error::other("write error");
         let err = OutputError::WriteFailed {
             path: PathBuf::from("test.txt"),
             source: io_err,
@@ -1350,7 +1350,7 @@ mod tests {
             Err(CliError::UnknownOption {
                 option: "/X".to_string(),
             }
-                .into())
+            .into())
         }
 
         assert_eq!(test_ok().unwrap(), 42);

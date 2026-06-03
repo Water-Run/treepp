@@ -12,21 +12,22 @@
 //!
 //! File: src/scan.rs
 //! Author: WaterRun
-//! Date: 2026-02-06
+//! Date: 2026-06-03
 
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use std::os::windows::fs::MetadataExt;
 
 use glob::{MatchOptions, Pattern};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use rayon::prelude::*;
 use rayon::ThreadPoolBuilder;
+use rayon::prelude::*;
 
 use crate::config::Config;
 use crate::error::{MatchError, ScanError, TreeppResult};
@@ -55,8 +56,17 @@ use crate::error::{MatchError, ScanError, TreeppResult};
 /// ```
 #[must_use]
 pub fn is_hidden(metadata: &Metadata) -> bool {
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    (metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0
+    #[cfg(windows)]
+    {
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        (metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 /// Filesystem entry type distinguishing directories from files.
@@ -158,13 +168,78 @@ impl EntryMetadata {
     /// ```
     #[must_use]
     pub fn from_fs_metadata(meta: &Metadata) -> Self {
+        Self::from_fs_metadata_with_options(meta, true, true)
+    }
+
+    /// Creates `EntryMetadata` from filesystem metadata with explicit field selection.
+    ///
+    /// # Arguments
+    ///
+    /// * `meta` - Filesystem metadata to extract information from.
+    /// * `include_size` - Whether to populate the file size field.
+    /// * `include_time` - Whether to populate timestamp fields.
+    ///
+    /// # Returns
+    ///
+    /// A new `EntryMetadata` instance with only the requested fields populated.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::fs;
+    /// use treepp::scan::EntryMetadata;
+    ///
+    /// let meta = fs::metadata("Cargo.toml").unwrap();
+    /// let entry_meta = EntryMetadata::from_fs_metadata_with_options(&meta, true, false);
+    /// assert!(entry_meta.modified.is_none());
+    /// ```
+    #[must_use]
+    pub fn from_fs_metadata_with_options(
+        meta: &Metadata,
+        include_size: bool,
+        include_time: bool,
+    ) -> Self {
         Self {
-            size: if meta.is_file() { meta.len() } else { 0 },
-            modified: meta.modified().ok(),
-            created: meta.created().ok(),
+            size: if include_size && meta.is_file() {
+                meta.len()
+            } else {
+                0
+            },
+            modified: if include_time {
+                meta.modified().ok()
+            } else {
+                None
+            },
+            created: if include_time {
+                meta.created().ok()
+            } else {
+                None
+            },
         }
     }
 }
+
+/// Common generated or cache entry names excluded by default.
+const AUTO_EXCLUDE_NAMES: &[&str] = &[
+    ".git",
+    ".hg",
+    ".idea",
+    ".mypy_cache",
+    ".next",
+    ".node",
+    ".nuxt",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".svn",
+    ".venv",
+    ".vscode",
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "venv",
+];
 
 /// A node in the directory tree structure.
 ///
@@ -856,11 +931,7 @@ pub fn sort_tree(node: &mut TreeNode, reverse: bool) {
 
         let cmp = windows_compare_names(&a.name, &b.name);
 
-        if reverse {
-            cmp.reverse()
-        } else {
-            cmp
-        }
+        if reverse { cmp.reverse() } else { cmp }
     });
 
     for child in &mut node.children {
@@ -895,11 +966,7 @@ fn sort_entries(entries: &mut [(PathBuf, Metadata)], reverse: bool) {
 
         let cmp = windows_compare_names(&name_a, &name_b);
 
-        if reverse {
-            cmp.reverse()
-        } else {
-            cmp
-        }
+        if reverse { cmp.reverse() } else { cmp }
     });
 }
 
@@ -909,9 +976,11 @@ struct ScanContext {
     collect_files_for_size: bool,
     max_depth: Option<usize>,
     respect_gitignore: bool,
+    auto_exclude: bool,
     rules: CompiledRules,
     reverse: bool,
     needs_size: bool,
+    needs_time: bool,
     gitignore_cache: Arc<GitignoreCache>,
     show_hidden: bool,
 }
@@ -924,23 +993,33 @@ impl ScanContext {
             collect_files_for_size: config.render.show_disk_usage,
             max_depth: config.scan.max_depth,
             respect_gitignore: config.scan.respect_gitignore,
+            auto_exclude: config.scan.auto_exclude,
             rules: CompiledRules::compile(config)?,
             reverse: config.render.reverse_sort,
             needs_size: config.needs_size_info(),
+            needs_time: config.needs_time_info(),
             gitignore_cache: Arc::new(GitignoreCache::new()),
             show_hidden: config.scan.show_hidden,
         })
     }
 
+    /// Creates metadata for an entry using only fields required by rendering.
+    fn entry_metadata(&self, meta: &Metadata) -> EntryMetadata {
+        EntryMetadata::from_fs_metadata_with_options(meta, self.needs_size, self.needs_time)
+    }
+
     /// Checks if an entry should be filtered out.
     fn should_filter(&self, name: &str, is_dir: bool, metadata: Option<&Metadata>) -> bool {
         // Check hidden attribute first (unless show_hidden is enabled)
-        if !self.show_hidden {
-            if let Some(meta) = metadata {
-                if is_hidden(meta) {
-                    return true;
-                }
-            }
+        if !self.show_hidden
+            && let Some(meta) = metadata
+            && is_hidden(meta)
+        {
+            return true;
+        }
+
+        if self.auto_exclude && Self::is_auto_excluded_name(name) {
+            return true;
         }
 
         if self.rules.should_exclude(name) {
@@ -956,6 +1035,17 @@ impl ScanContext {
         }
 
         false
+    }
+
+    /// Checks whether a name is part of the built-in generated/cache exclusion set.
+    fn is_auto_excluded_name(name: &str) -> bool {
+        if cfg!(windows) {
+            AUTO_EXCLUDE_NAMES
+                .iter()
+                .any(|excluded| name.eq_ignore_ascii_case(excluded))
+        } else {
+            AUTO_EXCLUDE_NAMES.contains(&name)
+        }
     }
 
     /// Gets or loads gitignore rules for a directory.
@@ -976,16 +1066,17 @@ fn scan_dir(
 ) -> Option<TreeNode> {
     let meta = fs::metadata(path).ok()?;
     let kind = EntryKind::from_metadata(&meta);
-    let metadata = EntryMetadata::from_fs_metadata(&meta);
+    let metadata = ctx.entry_metadata(&meta);
 
     if kind != EntryKind::Directory {
         return Some(TreeNode::new(path.to_path_buf(), kind, metadata));
     }
 
-    if let Some(max) = ctx.max_depth {
-        if depth >= max && !ctx.collect_files_for_size {
-            return Some(TreeNode::new(path.to_path_buf(), kind, metadata));
-        }
+    if let Some(max) = ctx.max_depth
+        && depth >= max
+        && !ctx.collect_files_for_size
+    {
+        return Some(TreeNode::new(path.to_path_buf(), kind, metadata));
     }
 
     let current_chain = if ctx.respect_gitignore {
@@ -998,17 +1089,13 @@ fn scan_dir(
         parent_chain
     };
 
-    let entries: Vec<_> = fs::read_dir(path).ok()?.flatten().collect();
-
     let mut subdirs = Vec::new();
     let mut files = Vec::new();
 
-    for entry in entries {
+    let entries = fs::read_dir(path).ok()?;
+    for entry in entries.flatten() {
         let entry_path = entry.path();
-        let entry_name = entry_path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let entry_name = entry.file_name().to_string_lossy().into_owned();
 
         let entry_meta = match entry.metadata() {
             Ok(m) => m,
@@ -1028,7 +1115,7 @@ fn scan_dir(
         if is_dir {
             subdirs.push(entry_path);
         } else {
-            let file_metadata = EntryMetadata::from_fs_metadata(&entry_meta);
+            let file_metadata = ctx.entry_metadata(&entry_meta);
             files.push(TreeNode::new(entry_path, EntryKind::File, file_metadata));
         }
     }
@@ -1085,14 +1172,14 @@ pub fn scan(config: &Config) -> TreeppResult<ScanStats> {
         return Err(ScanError::PathNotFound {
             path: config.root_path.clone(),
         }
-            .into());
+        .into());
     }
 
     if !config.root_path.is_dir() {
         return Err(ScanError::NotADirectory {
             path: config.root_path.clone(),
         }
-            .into());
+        .into());
     }
 
     let ctx = ScanContext::from_config(config)?;
@@ -1180,14 +1267,14 @@ where
         return Err(ScanError::PathNotFound {
             path: config.root_path.clone(),
         }
-            .into());
+        .into());
     }
 
     if !config.root_path.is_dir() {
         return Err(ScanError::NotADirectory {
             path: config.root_path.clone(),
         }
-            .into());
+        .into());
     }
 
     let ctx = ScanContext::from_config(config)?;
@@ -1216,10 +1303,10 @@ fn streaming_scan_dir<F>(
 where
     F: FnMut(StreamEvent) -> Result<(), ScanError>,
 {
-    if let Some(max) = ctx.max_depth {
-        if depth >= max {
-            return Ok((0, 0));
-        }
+    if let Some(max) = ctx.max_depth
+        && depth >= max
+    {
+        return Ok((0, 0));
     }
 
     let current_chain = if ctx.respect_gitignore {
@@ -1284,7 +1371,7 @@ where
     for (i, (entry_path, meta)) in files.into_iter().enumerate() {
         let is_last_file = i == file_total - 1;
         let is_last_overall = is_last_file && dirs.is_empty();
-        let entry_meta = EntryMetadata::from_fs_metadata(&meta);
+        let entry_meta = ctx.entry_metadata(&meta);
         let name = entry_path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1307,7 +1394,7 @@ where
     let dir_total = dirs.len();
     for (i, (entry_path, meta)) in dirs.into_iter().enumerate() {
         let is_last = i == dir_total - 1;
-        let entry_meta = EntryMetadata::from_fs_metadata(&meta);
+        let entry_meta = ctx.entry_metadata(&meta);
         let name = entry_path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1504,12 +1591,7 @@ mod tests {
 
     fn count_files_in_tree(node: &TreeNode) -> usize {
         let self_count = if node.kind == EntryKind::File { 1 } else { 0 };
-        self_count
-            + node
-            .children
-            .iter()
-            .map(count_files_in_tree)
-            .sum::<usize>()
+        self_count + node.children.iter().map(count_files_in_tree).sum::<usize>()
     }
 
     #[test]
@@ -2200,10 +2282,7 @@ mod tests {
 
     #[test]
     fn windows_compare_names_length_matters() {
-        assert_eq!(
-            windows_compare_names("ab", "abc"),
-            std::cmp::Ordering::Less
-        );
+        assert_eq!(windows_compare_names("ab", "abc"), std::cmp::Ordering::Less);
         assert_eq!(
             windows_compare_names("abc", "ab"),
             std::cmp::Ordering::Greater
@@ -2522,11 +2601,51 @@ mod tests {
         let mut config = Config::with_root(dir.path().to_path_buf());
         config.scan.show_files = true;
         config.scan.respect_gitignore = false;
+        config.scan.auto_exclude = false;
 
         let stats = scan(&config).expect("扫描失败");
 
         assert!(has_node_with_name(&stats.tree, "target"));
         assert!(has_node_with_name(&stats.tree, "app.log"));
+    }
+
+    #[test]
+    fn scan_auto_exclude_filters_common_generated_directories_by_default() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::create_dir_all(root.join("node_modules/package")).unwrap();
+        fs::create_dir_all(root.join("__pycache__")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        File::create(root.join("src/main.rs")).unwrap();
+
+        let mut config = Config::with_root(root.to_path_buf());
+        config.scan.show_files = true;
+
+        let stats = scan(&config).expect("扫描失败");
+
+        assert!(!has_node_with_name(&stats.tree, ".git"));
+        assert!(!has_node_with_name(&stats.tree, "node_modules"));
+        assert!(!has_node_with_name(&stats.tree, "__pycache__"));
+        assert!(has_node_with_name(&stats.tree, "src"));
+        assert!(has_node_with_name(&stats.tree, "main.rs"));
+    }
+
+    #[test]
+    fn scan_no_auto_exclude_keeps_common_generated_directories() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        File::create(root.join("target/debug/app.exe")).unwrap();
+
+        let mut config = Config::with_root(root.to_path_buf());
+        config.scan.show_files = true;
+        config.scan.auto_exclude = false;
+
+        let stats = scan(&config).expect("扫描失败");
+
+        assert!(has_node_with_name(&stats.tree, "target"));
+        assert!(has_node_with_name(&stats.tree, "app.exe"));
     }
 
     #[test]
@@ -2663,7 +2782,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert_eq!(stats.directory_count, 3);
         assert_eq!(stats.file_count, 5);
@@ -2685,7 +2804,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert_eq!(stats.directory_count, 3);
         assert_eq!(stats.file_count, 0);
@@ -2711,7 +2830,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert!(!names.contains(&"target".to_string()));
         assert!(!names.contains(&"app.log".to_string()));
@@ -2731,7 +2850,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         let root_entries: Vec<_> = entries.iter().filter(|(_, d)| *d == 0).collect();
         assert!(!root_entries.is_empty());
@@ -2760,7 +2879,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert_eq!(entries.len(), 3);
 
@@ -2791,7 +2910,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert_eq!(stats.directory_count, 3);
         assert_eq!(stats.file_count, 2);
@@ -2836,7 +2955,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
         stream_names.sort();
 
         let batch_without_root: Vec<_> = batch_names
@@ -3010,8 +3129,10 @@ mod tests {
 
     #[test]
     fn scan_context_collect_files_for_size_enabled_when_disk_usage() {
-        let mut config = Config::default();
-        config.batch_mode = true;
+        let mut config = Config {
+            batch_mode: true,
+            ..Default::default()
+        };
         config.render.show_disk_usage = true;
         config.scan.show_files = false;
 
@@ -3033,8 +3154,10 @@ mod tests {
 
     #[test]
     fn should_filter_includes_files_when_collect_for_size() {
-        let mut config = Config::default();
-        config.batch_mode = true;
+        let mut config = Config {
+            batch_mode: true,
+            ..Default::default()
+        };
         config.render.show_disk_usage = true;
         config.scan.show_files = false;
 
@@ -3134,7 +3257,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert!(!names.contains(&"README.md".to_string()));
     }
@@ -3197,14 +3320,14 @@ mod tests {
 
         let mut file_entries = Vec::new();
         let _stats = scan_streaming(&config, |event| {
-            if let StreamEvent::Entry(entry) = event {
-                if entry.is_file {
-                    file_entries.push(entry);
-                }
+            if let StreamEvent::Entry(entry) = event
+                && entry.is_file
+            {
+                file_entries.push(entry);
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert!(!file_entries.is_empty());
         assert!(file_entries[0].has_more_dirs);
@@ -3236,7 +3359,7 @@ mod tests {
             }
             Ok(())
         })
-            .expect("流式扫描失败");
+        .expect("流式扫描失败");
 
         assert_eq!(batch_order, stream_order);
     }

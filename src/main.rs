@@ -20,7 +20,7 @@
 //!
 //! File: src/main.rs
 //! Author: WaterRun
-//! Date: 2026-01-12
+//! Date: 2026-06-03
 
 #![forbid(unsafe_code)]
 #![deny(warnings)]
@@ -35,7 +35,7 @@ mod render;
 mod scan;
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, StdoutLock, Write};
 use std::path::{Component, Path};
 use std::process::ExitCode;
 
@@ -168,7 +168,9 @@ fn batch_mode(config: &Config) -> Result<(), TreeppError> {
 /// - Writing to file or stdout fails
 fn stream_mode(config: &Config) -> Result<(), TreeppError> {
     let mut file_writer = create_file_writer_if_needed(config)?;
-    let mut output_context = StreamOutputContext::new(config, &mut file_writer);
+    let stdout = io::stdout();
+    let stdout_lock = stdout.lock();
+    let mut output_context = StreamOutputContext::new(config, stdout_lock, &mut file_writer);
 
     let mut renderer = StreamRenderer::new(StreamRenderConfig::from_config(config));
     let chars = TreeChars::from_charset(config.render.charset);
@@ -236,6 +238,8 @@ fn create_file_writer_if_needed(config: &Config) -> Result<Option<BufWriter<File
 struct StreamOutputContext<'a> {
     /// Reference to the configuration.
     config: &'a Config,
+    /// Buffered standard output writer.
+    stdout_writer: Option<BufWriter<StdoutLock<'a>>>,
     /// Mutable reference to an optional file writer.
     file_writer: &'a mut Option<BufWriter<File>>,
 }
@@ -246,14 +250,20 @@ impl<'a> StreamOutputContext<'a> {
     /// # Arguments
     ///
     /// * `config` - The configuration controlling output behavior.
+    /// * `stdout_lock` - Locked stdout handle for buffered terminal output.
     /// * `file_writer` - Mutable reference to an optional file writer.
     ///
     /// # Returns
     ///
     /// Returns a new `StreamOutputContext` instance.
-    fn new(config: &'a Config, file_writer: &'a mut Option<BufWriter<File>>) -> Self {
+    fn new(
+        config: &'a Config,
+        stdout_lock: StdoutLock<'a>,
+        file_writer: &'a mut Option<BufWriter<File>>,
+    ) -> Self {
         Self {
             config,
+            stdout_writer: (!config.output.silent).then(|| BufWriter::new(stdout_lock)),
             file_writer,
         }
     }
@@ -272,8 +282,10 @@ impl<'a> StreamOutputContext<'a> {
     ///
     /// Returns an error if writing to the file fails.
     fn write(&mut self, content: &str) -> Result<(), TreeppError> {
-        if !self.config.output.silent {
-            print!("{}", content);
+        if let Some(writer) = self.stdout_writer.as_mut() {
+            writer
+                .write_all(content.as_bytes())
+                .map_err(OutputError::from)?;
         }
         if let Some(writer) = self.file_writer.as_mut() {
             write!(writer, "{}", content).map_err(|e| OutputError::WriteFailed {
@@ -298,8 +310,8 @@ impl<'a> StreamOutputContext<'a> {
     ///
     /// Returns an error if writing to the file fails.
     fn writeln(&mut self, content: &str) -> Result<(), TreeppError> {
-        if !self.config.output.silent {
-            println!("{}", content);
+        if let Some(writer) = self.stdout_writer.as_mut() {
+            writeln!(writer, "{}", content).map_err(OutputError::from)?;
         }
         if let Some(writer) = self.file_writer.as_mut() {
             writeln!(writer, "{}", content).map_err(|e| OutputError::WriteFailed {
@@ -320,8 +332,8 @@ impl<'a> StreamOutputContext<'a> {
     ///
     /// Returns an error if writing to the file fails.
     fn writeln_empty(&mut self) -> Result<(), TreeppError> {
-        if !self.config.output.silent {
-            println!();
+        if let Some(writer) = self.stdout_writer.as_mut() {
+            writeln!(writer).map_err(OutputError::from)?;
         }
         if let Some(writer) = self.file_writer.as_mut() {
             writeln!(writer).map_err(|e| OutputError::WriteFailed {
@@ -342,6 +354,9 @@ impl<'a> StreamOutputContext<'a> {
     ///
     /// Returns an error if flushing fails.
     fn flush(&mut self) -> Result<(), TreeppError> {
+        if let Some(writer) = self.stdout_writer.as_mut() {
+            writer.flush().map_err(OutputError::from)?;
+        }
         if let Some(writer) = self.file_writer.as_mut() {
             writer.flush().map_err(|e| OutputError::WriteFailed {
                 path: self.config.output.output_path.clone().unwrap(),
@@ -389,8 +404,11 @@ fn handle_stream_event(
 
             let line = renderer.render_entry(&entry.clone());
             for l in line.lines() {
-                if !output_context.config.output.silent {
-                    println!("{}", l);
+                if let Some(writer) = output_context.stdout_writer.as_mut() {
+                    writeln!(writer, "{}", l).map_err(|e| ScanError::WalkError {
+                        message: e.to_string(),
+                        path: None,
+                    })?;
                 }
                 if let Some(writer) = output_context.file_writer.as_mut() {
                     writeln!(writer, "{}", l).map_err(|e| ScanError::WalkError {
@@ -405,8 +423,11 @@ fn handle_stream_event(
         }
         StreamEvent::LeaveDir => {
             if let Some(trailing) = renderer.pop_level() {
-                if !output_context.config.output.silent {
-                    println!("{}", trailing);
+                if let Some(writer) = output_context.stdout_writer.as_mut() {
+                    writeln!(writer, "{}", trailing).map_err(|e| ScanError::WalkError {
+                        message: e.to_string(),
+                        path: None,
+                    })?;
                 }
                 if let Some(writer) = output_context.file_writer.as_mut() {
                     writeln!(writer, "{}", trailing).map_err(|e| ScanError::WalkError {
@@ -451,15 +472,15 @@ fn render_empty_directory_notice(
         return Ok(());
     }
 
-    if let Some(drive) = drive_letter_from_path(&config.root_path) {
-        if let Ok(banner) = WinBanner::fetch_for_drive(drive) {
-            if has_files && config.scan.show_files && !config.render.no_indent {
-                output_context.writeln(&chars.space)?;
-            }
+    if let Some(drive) = drive_letter_from_path(&config.root_path)
+        && let Ok(banner) = WinBanner::fetch_for_drive(drive)
+    {
+        if has_files && config.scan.show_files && !config.render.no_indent {
+            output_context.writeln(chars.space)?;
+        }
 
-            if !banner.no_subfolder.is_empty() {
-                output_context.writeln(&banner.no_subfolder)?;
-            }
+        if !banner.no_subfolder.is_empty() {
+            output_context.writeln(&banner.no_subfolder)?;
         }
     }
 
@@ -476,10 +497,10 @@ fn render_empty_directory_notice(
 ///
 /// * `config` - The configuration containing the optional output path.
 fn print_output_path_notice(config: &Config) {
-    if let Some(ref path) = config.output.output_path {
-        if !config.output.silent {
-            println!("\nOutput written to: {}", path.display());
-        }
+    if let Some(ref path) = config.output.output_path
+        && !config.output.silent
+    {
+        println!("\nOutput written to: {}", path.display());
     }
 }
 

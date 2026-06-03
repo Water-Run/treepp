@@ -19,7 +19,7 @@
 //! - Path edge cases
 //!
 //! Author: WaterRun
-//! Date: 2026-02-06
+//! Date: 2026-06-03
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -469,15 +469,14 @@ fn create_symlink_test_dir() -> Option<TempDir> {
 fn should_show_help_with_all_flag_variants() {
     for flag in &["--help", "-h", "/?"] {
         let output = run_treepp(&[flag]);
-        assert!(
-            output.status.success(),
-            "Help flag {} should succeed",
-            flag
-        );
+        assert!(output.status.success(), "Help flag {} should succeed", flag);
         let stdout = stdout_str(&output);
         assert!(stdout.contains("tree++"), "Should contain program name");
         assert!(stdout.contains("Usage:"), "Should contain usage section");
-        assert!(stdout.contains("Options:"), "Should contain options section");
+        assert!(
+            stdout.contains("Options:"),
+            "Should contain options section"
+        );
     }
 }
 
@@ -958,11 +957,23 @@ fn should_respect_gitignore_with_g_flag() {
 #[test]
 fn should_not_respect_gitignore_by_default() {
     let dir = create_gitignore_test_dir();
-    let output = run_treepp_in_dir(dir.path(), &["/f", "/nb"]);
+    let output = run_treepp_in_dir(dir.path(), &["/f", "/nb", "/nae"]);
     assert!(output.status.success());
     let stdout = stdout_str(&output);
 
     assert!(stdout.contains("target"));
+    assert!(stdout.contains("app.log"));
+}
+
+#[test]
+fn should_auto_exclude_generated_directories_by_default() {
+    let dir = create_gitignore_test_dir();
+    let output = run_treepp_in_dir(dir.path(), &["/f", "/nb"]);
+    assert!(output.status.success());
+    let stdout = stdout_str(&output);
+
+    assert!(!stdout.contains("target"));
+    assert!(!stdout.contains("node_modules"));
     assert!(stdout.contains("app.log"));
 }
 
@@ -1242,8 +1253,7 @@ fn should_output_to_json_file_with_batch() {
     assert!(output_file.exists());
 
     let content = fs::read_to_string(&output_file).unwrap();
-    let json: serde_json::Value =
-        serde_json::from_str(&content).expect("Should be valid JSON");
+    let json: serde_json::Value = serde_json::from_str(&content).expect("Should be valid JSON");
 
     assert_eq!(
         json.get("schema").and_then(|v| v.as_str()),
@@ -1480,7 +1490,10 @@ fn should_sort_dotfiles_first() {
     let dotfile_pos = stdout.find(".dotfile").expect(".dotfile not found");
     let apple_pos = stdout.find("Apple.txt").expect("Apple.txt not found");
 
-    assert!(dotfile_pos < apple_pos, ".dotfile should come before Apple.txt");
+    assert!(
+        dotfile_pos < apple_pos,
+        ".dotfile should come before Apple.txt"
+    );
 }
 
 #[test]
@@ -1857,7 +1870,10 @@ fn should_fail_when_output_path_is_directory() {
     let output_dir = dir.path().join("output_dir");
     fs::create_dir(&output_dir).unwrap();
 
-    let output = run_treepp_in_dir(dir.path(), &["/f", "/nb", "/o", output_dir.to_str().unwrap()]);
+    let output = run_treepp_in_dir(
+        dir.path(),
+        &["/f", "/nb", "/o", output_dir.to_str().unwrap()],
+    );
     assert!(!output.status.success());
 }
 
@@ -2026,18 +2042,39 @@ fn should_handle_character_class_patterns_in_gitignore() {
     let stdout = stdout_str(&output);
 
     // [abc].txt should match a.txt, b.txt but not d.txt
-    assert!(!stdout.contains("a.txt"), "a.txt should be ignored by [abc].txt");
-    assert!(!stdout.contains("b.txt"), "b.txt should be ignored by [abc].txt");
+    assert!(
+        !stdout.contains("a.txt"),
+        "a.txt should be ignored by [abc].txt"
+    );
+    assert!(
+        !stdout.contains("b.txt"),
+        "b.txt should be ignored by [abc].txt"
+    );
     assert!(stdout.contains("d.txt"), "d.txt should NOT be ignored");
 
     // [!xyz].log should match anything except x.log, y.log, z.log
-    assert!(stdout.contains("x.log"), "x.log should NOT be ignored by [!xyz].log");
-    assert!(stdout.contains("y.log"), "y.log should NOT be ignored by [!xyz].log");
-    assert!(!stdout.contains("a.log"), "a.log should be ignored by [!xyz].log");
+    assert!(
+        stdout.contains("x.log"),
+        "x.log should NOT be ignored by [!xyz].log"
+    );
+    assert!(
+        stdout.contains("y.log"),
+        "y.log should NOT be ignored by [!xyz].log"
+    );
+    assert!(
+        !stdout.contains("a.log"),
+        "a.log should be ignored by [!xyz].log"
+    );
 
     // [0-9].dat should match single digit files
-    assert!(!stdout.contains("0.dat"), "0.dat should be ignored by [0-9].dat");
-    assert!(!stdout.contains("5.dat"), "5.dat should be ignored by [0-9].dat");
+    assert!(
+        !stdout.contains("0.dat"),
+        "0.dat should be ignored by [0-9].dat"
+    );
+    assert!(
+        !stdout.contains("5.dat"),
+        "5.dat should be ignored by [0-9].dat"
+    );
     assert!(stdout.contains("a.dat"), "a.dat should NOT be ignored");
 }
 
@@ -2089,7 +2126,10 @@ fn should_handle_escaped_special_characters_in_gitignore() {
     );
 
     // Regular files should be present
-    assert!(stdout.contains("regular.txt"), "regular.txt should be present");
+    assert!(
+        stdout.contains("regular.txt"),
+        "regular.txt should be present"
+    );
 }
 
 /// Creates a directory with root-relative patterns in .gitignore.
@@ -2139,7 +2179,7 @@ fn create_root_relative_gitignore_dir() -> TempDir {
 #[test]
 fn should_handle_root_relative_patterns_in_gitignore() {
     let dir = create_root_relative_gitignore_dir();
-    let output = run_treepp_in_dir(dir.path(), &["/f", "/g", "/nb"]);
+    let output = run_treepp_in_dir(dir.path(), &["/f", "/g", "/nb", "/nae"]);
     assert!(output.status.success());
     let stdout = stdout_str(&output);
 
@@ -2207,7 +2247,10 @@ fn should_handle_utf8_bom_in_gitignore() {
         !stdout.contains("ignored.txt"),
         "ignored.txt should be ignored even with UTF-8 BOM in .gitignore"
     );
-    assert!(stdout.contains("visible.txt"), "visible.txt should be present");
+    assert!(
+        stdout.contains("visible.txt"),
+        "visible.txt should be present"
+    );
 }
 
 // ============================================================================
@@ -2255,7 +2298,10 @@ fn should_handle_multiple_dots_in_wildcard_pattern() {
     assert!(output.status.success());
     let stdout = stdout_str(&output);
 
-    assert!(stdout.contains("file.tar.gz"), "file.tar.gz should match *.tar.*");
+    assert!(
+        stdout.contains("file.tar.gz"),
+        "file.tar.gz should match *.tar.*"
+    );
     assert!(
         stdout.contains("archive.tar.bz2"),
         "archive.tar.bz2 should match *.tar.*"
@@ -2273,7 +2319,10 @@ fn should_handle_middle_asterisk_pattern() {
     assert!(output.status.success());
     let stdout = stdout_str(&output);
 
-    assert!(stdout.contains("test.txt"), "test.txt should match test*.txt");
+    assert!(
+        stdout.contains("test.txt"),
+        "test.txt should match test*.txt"
+    );
     assert!(
         stdout.contains("test123.txt"),
         "test123.txt should match test*.txt"
@@ -2315,7 +2364,10 @@ fn should_handle_question_mark_single_char_wildcard() {
     assert!(stdout.contains("a.txt"), "a.txt should match ?.txt");
     assert!(stdout.contains("1.txt"), "1.txt should match ?.txt");
     assert!(!stdout.contains("ab.txt"), "ab.txt should not match ?.txt");
-    assert!(!stdout.contains("abc.txt"), "abc.txt should not match ?.txt");
+    assert!(
+        !stdout.contains("abc.txt"),
+        "abc.txt should not match ?.txt"
+    );
 }
 
 #[test]
@@ -2509,8 +2561,7 @@ fn should_produce_identical_results_across_thread_counts() {
     let outputs: Vec<String> = [1, 2, 4, 8, 16]
         .iter()
         .map(|t| {
-            let output =
-                run_treepp_in_dir(dir.path(), &["/b", "/f", "/nb", "/t", &t.to_string()]);
+            let output = run_treepp_in_dir(dir.path(), &["/b", "/f", "/nb", "/t", &t.to_string()]);
             assert!(output.status.success());
             stdout_str(&output)
         })
@@ -2519,7 +2570,8 @@ fn should_produce_identical_results_across_thread_counts() {
     // All outputs should be identical
     for (i, output) in outputs.iter().enumerate().skip(1) {
         assert_eq!(
-            &outputs[0], output,
+            &outputs[0],
+            output,
             "Output with {} threads differs from 1 thread",
             [1, 2, 4, 8, 16][i]
         );
@@ -2550,7 +2602,10 @@ fn should_handle_empty_directory_in_json() {
         .and_then(|r| r.get("dirs"))
         .and_then(|d| d.get("empty"));
 
-    assert!(empty_dir.is_some(), "Empty directory should be in JSON output");
+    assert!(
+        empty_dir.is_some(),
+        "Empty directory should be in JSON output"
+    );
 }
 
 #[test]
@@ -2594,14 +2649,7 @@ fn should_handle_large_file_sizes_in_json() {
     let output_file = dir.path().join("tree.json");
     let output = run_treepp_in_dir(
         dir.path(),
-        &[
-            "/b",
-            "/f",
-            "/s",
-            "/o",
-            output_file.to_str().unwrap(),
-            "/nb",
-        ],
+        &["/b", "/f", "/s", "/o", output_file.to_str().unwrap(), "/nb"],
     );
     assert!(output.status.success());
 
@@ -2967,8 +3015,14 @@ fn should_apply_gitignore_before_exclude_pattern() {
     assert!(output.status.success());
     let stdout = stdout_str(&output);
 
-    assert!(!stdout.contains("target"), "target should be ignored by .gitignore");
-    assert!(!stdout.contains("app.log"), "*.log should be ignored by .gitignore");
+    assert!(
+        !stdout.contains("target"),
+        "target should be ignored by .gitignore"
+    );
+    assert!(
+        !stdout.contains("app.log"),
+        "*.log should be ignored by .gitignore"
+    );
     assert!(
         !stdout.contains("file.txt"),
         "*.txt should be excluded by /X"
@@ -3052,5 +3106,8 @@ fn should_create_output_file_even_when_tree_is_empty() {
         &["/f", "/o", output_file.to_str().unwrap(), "/nb"],
     );
     assert!(output.status.success());
-    assert!(output_file.exists(), "Output file should be created even for empty tree");
+    assert!(
+        output_file.exists(),
+        "Output file should be created even for empty tree"
+    );
 }

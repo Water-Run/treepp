@@ -39,7 +39,7 @@ treepp /v
 You should see output like:
 
 ```plaintext
-tree++ version 0.4.0
+tree++ version 0.5.0
 
 A Much Better Windows tree Command.
 
@@ -79,7 +79,8 @@ treepp /f
 | `--silent` `-l` `/SI`         | Silent terminal output (use with `output`)                  |
 | `--output` `-o` `/O`          | Output results to a file (`.txt`, `.json`, `.yml`, `.toml`) |
 | `--batch` `-b` `/B`           | Use batch mode                                              |
-| `--thread` `-t` `/T`          | Number of scan threads (batch mode, default is 8)           |
+| `--thread` `-t` `/T`          | Number of scan threads (batch mode, default is 32)          |
 | `--gitignore` `-g` `/G`       | Honor `.gitignore`                                          |
+| `--no-auto-exclude` `/NAE`    | Disable default generated/cache directory exclusions         |
 
 > For the full option set, see: [tree++ Options Documentation](./OPTIONS.md)

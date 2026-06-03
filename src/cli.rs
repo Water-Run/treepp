@@ -27,7 +27,7 @@
 //!
 //! File: src/cli.rs
 //! Author: WaterRun
-//! Date: 2026-02-06
+//! Date: 2026-06-03
 
 #![forbid(unsafe_code)]
 
@@ -227,6 +227,13 @@ const ARG_DEFINITIONS: &[ArgDef] = &[
         cmd_patterns: &["/G"],
         short_patterns: &["-g"],
         long_patterns: &["--gitignore"],
+    },
+    ArgDef {
+        canonical: "no-auto-exclude",
+        kind: ArgKind::Flag,
+        cmd_patterns: &["/NAE"],
+        short_patterns: &[],
+        long_patterns: &["--no-auto-exclude"],
     },
     ArgDef {
         canonical: "all",
@@ -660,6 +667,7 @@ impl CliParser {
             "batch" => config.batch_mode = true,
             "files" => config.scan.show_files = true,
             "gitignore" => config.scan.respect_gitignore = true,
+            "no-auto-exclude" => config.scan.auto_exclude = false,
             "all" => config.scan.show_hidden = true,
             "level" => {
                 let value = matched.value.as_ref().expect("level requires a value");
@@ -795,8 +803,9 @@ Options:
   --silent, -l, /SI           Silent mode (requires --output)
   --output, -o, /O <FILE>     Write output to a file (.txt, .json, .yml, .toml)
                               Note: JSON/YAML/TOML formats require --batch
-  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 8)
+  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 32)
   --gitignore, -g, /G         Respect .gitignore
+  --no-auto-exclude, /NAE     Disable default generated/cache directory exclusions
   --all, -k, /AL              Show hidden files (Windows hidden attribute)
 
 More info: https://github.com/Water-Run/treepp"#
@@ -814,11 +823,11 @@ More info: https://github.com/Water-Run/treepp"#
 /// use treepp::cli::version_text;
 ///
 /// let version = version_text();
-/// assert!(version.contains("0.1.0"));
+/// assert!(version.contains("0.5.0"));
 /// ```
 #[must_use]
 pub fn version_text() -> &'static str {
-    r#"tree++ version 0.4.0
+    r#"tree++ version 0.5.0
 
 A much better Windows tree command.
 
@@ -886,7 +895,7 @@ mod tests {
         if let Ok(ParseResult::Config(config)) = result {
             assert!(config.root_path.is_absolute());
             assert!(!config.scan.show_files);
-            assert_eq!(config.scan.thread_count.get(), 8);
+            assert_eq!(config.scan.thread_count.get(), 32);
             assert_eq!(config.scan.max_depth, None);
             assert!(!config.scan.respect_gitignore);
             assert!(config.matching.include_patterns.is_empty());
@@ -1385,8 +1394,7 @@ mod tests {
 
     #[test]
     fn parse_thread_with_cmd_style() {
-        let parser =
-            CliParser::new(vec!["/B".to_string(), "/T".to_string(), "4".to_string()]);
+        let parser = CliParser::new(vec!["/B".to_string(), "/T".to_string(), "4".to_string()]);
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert_eq!(config.scan.thread_count.get(), 4);
@@ -1526,8 +1534,7 @@ mod tests {
 
     #[test]
     fn parse_exclude_pattern() {
-        let parser =
-            CliParser::new(vec!["--exclude".to_string(), "node_modules".to_string()]);
+        let parser = CliParser::new(vec!["--exclude".to_string(), "node_modules".to_string()]);
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert_eq!(
@@ -1590,11 +1597,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_auto_exclude_is_enabled_by_default() {
+        let parser = CliParser::new(vec![]);
+
+        if let Ok(ParseResult::Config(config)) = parser.parse() {
+            assert!(config.scan.auto_exclude);
+        } else {
+            panic!("解析失败");
+        }
+    }
+
+    #[test]
+    fn parse_no_auto_exclude_all_styles() {
+        for flag in &["--no-auto-exclude", "/NAE", "/nae"] {
+            let parser = CliParser::new(vec![flag.to_string()]);
+            if let Ok(ParseResult::Config(config)) = parser.parse() {
+                assert!(!config.scan.auto_exclude, "测试 {flag}");
+            } else {
+                panic!("解析 {flag} 失败");
+            }
+        }
+    }
+
+    #[test]
     fn parse_include_with_complex_pattern() {
-        let parser = CliParser::new(vec![
-            "--include".to_string(),
-            "src/**/*.rs".to_string(),
-        ]);
+        let parser = CliParser::new(vec!["--include".to_string(), "src/**/*.rs".to_string()]);
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert_eq!(
@@ -1752,6 +1779,7 @@ mod tests {
         assert!(help.contains("--output"));
         assert!(help.contains("--thread"));
         assert!(help.contains("--gitignore"));
+        assert!(help.contains("--no-auto-exclude"));
         assert!(help.contains("--include"));
         assert!(help.contains("--exclude"));
         assert!(help.contains("--silent"));
@@ -1780,7 +1808,7 @@ mod tests {
     #[test]
     fn version_text_contains_required_info() {
         let version = version_text();
-        assert!(version.contains("0.4.0"));
+        assert!(version.contains("0.5.0"));
         assert!(version.contains("WaterRun"));
         assert!(version.contains("github.com"));
     }
@@ -1916,8 +1944,23 @@ mod tests {
         let parser = parser_with_temp_dir(
             &temp_dir,
             vec![
-                "/B", "/F", "-a", "--level", "5", "-s", "-H", "-r", "--include", "*.rs",
-                "--exclude", "target", "-g", "--report", "-N", "--thread", "4",
+                "/B",
+                "/F",
+                "-a",
+                "--level",
+                "5",
+                "-s",
+                "-H",
+                "-r",
+                "--include",
+                "*.rs",
+                "--exclude",
+                "target",
+                "-g",
+                "--report",
+                "-N",
+                "--thread",
+                "4",
                 "--disk-usage",
             ],
         );
@@ -1949,7 +1992,13 @@ mod tests {
 
         let parser = parser_with_temp_dir(
             &temp_dir,
-            vec!["--batch", "--output", output_file.to_str().unwrap(), "--silent", "/F"],
+            vec![
+                "--batch",
+                "--output",
+                output_file.to_str().unwrap(),
+                "--silent",
+                "/F",
+            ],
         );
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
@@ -2199,8 +2248,10 @@ mod tests {
     #[test]
     fn parse_batch_with_multiple_options() {
         let temp_dir = create_temp_dir();
-        let parser =
-            parser_with_temp_dir(&temp_dir, vec!["/B", "/F", "/DU", "-t", "16", "-o", "tree.json"]);
+        let parser = parser_with_temp_dir(
+            &temp_dir,
+            vec!["/B", "/F", "/DU", "-t", "16", "-o", "tree.json"],
+        );
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert!(config.batch_mode);
@@ -2273,10 +2324,30 @@ mod tests {
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert_eq!(config.matching.include_patterns.len(), 2);
             assert_eq!(config.matching.exclude_patterns.len(), 2);
-            assert!(config.matching.include_patterns.contains(&"*.rs".to_string()));
-            assert!(config.matching.include_patterns.contains(&"*.toml".to_string()));
-            assert!(config.matching.exclude_patterns.contains(&"target".to_string()));
-            assert!(config.matching.exclude_patterns.contains(&".git".to_string()));
+            assert!(
+                config
+                    .matching
+                    .include_patterns
+                    .contains(&"*.rs".to_string())
+            );
+            assert!(
+                config
+                    .matching
+                    .include_patterns
+                    .contains(&"*.toml".to_string())
+            );
+            assert!(
+                config
+                    .matching
+                    .exclude_patterns
+                    .contains(&"target".to_string())
+            );
+            assert!(
+                config
+                    .matching
+                    .exclude_patterns
+                    .contains(&".git".to_string())
+            );
         } else {
             panic!("解析失败");
         }
@@ -2328,10 +2399,7 @@ mod tests {
 
     #[test]
     fn parse_size_and_human_readable_combined() {
-        let parser = CliParser::new(vec![
-            "--size".to_string(),
-            "--human-readable".to_string(),
-        ]);
+        let parser = CliParser::new(vec!["--size".to_string(), "--human-readable".to_string()]);
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert!(config.render.show_size);
@@ -2343,11 +2411,7 @@ mod tests {
 
     #[test]
     fn parse_cmd_style_thread_lowercase() {
-        let parser = CliParser::new(vec![
-            "/b".to_string(),
-            "/t".to_string(),
-            "8".to_string(),
-        ]);
+        let parser = CliParser::new(vec!["/b".to_string(), "/t".to_string(), "8".to_string()]);
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
             assert!(config.batch_mode);

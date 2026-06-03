@@ -14,7 +14,7 @@
 //!
 //! File: src/render.rs
 //! Author: WaterRun
-//! Date: 2026-01-13
+//! Date: 2026-06-03
 
 #![forbid(unsafe_code)]
 
@@ -142,7 +142,10 @@ impl WinBanner {
 
         if !output.status.success() {
             return Err(RenderError::BannerFetchFailed {
-                reason: format!("tree command returned error code: {:?}", output.status.code()),
+                reason: format!(
+                    "tree command returned error code: {:?}",
+                    output.status.code()
+                ),
             });
         }
 
@@ -173,7 +176,6 @@ impl WinBanner {
     /// let banner = WinBanner::parse(output).unwrap();
     /// assert_eq!(banner.no_subfolder, "Line4");
     /// ```
-    #[cfg(test)]
     pub fn parse(output: &str) -> Result<Self, RenderError> {
         Self::parse_tree_output(output)
     }
@@ -658,7 +660,11 @@ impl StreamRenderer {
         }
 
         let result = if let Some((file_prefix, last_was_file)) = level_state {
-            if self.config.show_files && file_prefix.is_some() && last_was_file && !self.config.no_indent {
+            if self.config.show_files
+                && file_prefix.is_some()
+                && last_was_file
+                && !self.config.no_indent
+            {
                 self.trailing_line_emitted = true;
                 file_prefix
             } else {
@@ -852,10 +858,10 @@ impl StreamRenderer {
             parts.push(size_str);
         }
 
-        if self.config.show_date {
-            if let Some(ref modified) = metadata.modified {
-                parts.push(format_datetime(modified));
-            }
+        if self.config.show_date
+            && let Some(ref modified) = metadata.modified
+        {
+            parts.push(format_datetime(modified));
         }
 
         if parts.is_empty() {
@@ -1149,11 +1155,11 @@ pub fn render(stats: &ScanStats, config: &Config) -> RenderResult {
             let _ = writeln!(output, "{}", chars.space);
         }
 
-        if let Some(b) = &banner {
-            if !b.no_subfolder.is_empty() {
-                output.push_str(&b.no_subfolder);
-                output.push('\n');
-            }
+        if let Some(b) = &banner
+            && !b.no_subfolder.is_empty()
+        {
+            output.push_str(&b.no_subfolder);
+            output.push('\n');
         }
         output.push('\n');
     }
@@ -1235,13 +1241,13 @@ pub fn render_tree_only(node: &TreeNode, config: &Config) -> String {
 /// Checks if depth is within the optional limit.
 #[inline]
 fn depth_within_limit(depth: usize, max_depth: Option<usize>) -> bool {
-    max_depth.map_or(true, |m| depth <= m)
+    max_depth.is_none_or(|m| depth <= m)
 }
 
 /// Checks if recursion is allowed at the given depth.
 #[inline]
 fn can_recurse(depth: usize, max_depth: Option<usize>) -> bool {
-    max_depth.map_or(true, |m| depth < m)
+    max_depth.is_none_or(|m| depth < m)
 }
 
 /// Extracts the drive letter from a canonicalized path.
@@ -1396,10 +1402,10 @@ fn render_children(
             state.push_level();
             render_children(output, dir, chars, config, &new_prefix, depth + 1, state);
 
-            if let Some(trailing) = state.pop_level() {
-                if config.scan.show_files {
-                    let _ = writeln!(output, "{}", trailing);
-                }
+            if let Some(trailing) = state.pop_level()
+                && config.scan.show_files
+            {
+                let _ = writeln!(output, "{}", trailing);
             }
         }
     }
@@ -1459,8 +1465,8 @@ fn remove_trailing_pipe_only_line(mut output: String) -> String {
         let has_pipe = last_line.chars().any(|c| c == '|' || c == '│');
         let only_pipes_and_whitespace = !last_line.is_empty()
             && last_line
-            .chars()
-            .all(|c| c == '|' || c == '│' || c.is_whitespace());
+                .chars()
+                .all(|c| c == '|' || c == '│' || c.is_whitespace());
 
         if has_pipe && only_pipes_and_whitespace {
             output.truncate(last_newline_pos + 1);
@@ -1565,8 +1571,7 @@ mod tests {
 
     #[test]
     fn should_preserve_trailing_whitespace_in_banner() {
-        let output =
-            "卷 系统 的文件夹 PATH 列表  \n  卷序列号为 2810-11C7\nC:.\n没有子文件夹  \n";
+        let output = "卷 系统 的文件夹 PATH 列表  \n  卷序列号为 2810-11C7\nC:.\n没有子文件夹  \n";
         let banner = WinBanner::parse(output).expect("should parse successfully");
 
         assert_eq!(banner.volume_line, "卷 系统 的文件夹 PATH 列表  ");
@@ -2764,7 +2769,11 @@ mod tests {
         let dir1_idx = lines.iter().position(|l| l.contains("dir1")).unwrap();
         let dir2_idx = lines.iter().position(|l| l.contains("dir2")).unwrap();
 
-        assert_eq!(dir2_idx - dir1_idx, 1, "empty directories should be adjacent");
+        assert_eq!(
+            dir2_idx - dir1_idx,
+            1,
+            "empty directories should be adjacent"
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -2915,8 +2924,7 @@ mod tests {
                 let trailing_char_count = next_line.chars().count();
 
                 assert_eq!(
-                    trailing_char_count,
-                    v1_prefix_char_count,
+                    trailing_char_count, v1_prefix_char_count,
                     "trailing line chars should match file prefix chars"
                 );
             }
@@ -3090,12 +3098,12 @@ mod tests {
         for i in 0..lines.len().saturating_sub(1) {
             let current_is_trailing = !lines[i].is_empty()
                 && lines[i]
-                .chars()
-                .all(|c| c.is_whitespace() || c == '│' || c == '|');
+                    .chars()
+                    .all(|c| c.is_whitespace() || c == '│' || c == '|');
             let next_is_trailing = !lines[i + 1].is_empty()
                 && lines[i + 1]
-                .chars()
-                .all(|c| c.is_whitespace() || c == '│' || c == '|');
+                    .chars()
+                    .all(|c| c.is_whitespace() || c == '│' || c == '|');
 
             assert!(
                 !(current_is_trailing && next_is_trailing),
@@ -3235,7 +3243,11 @@ mod tests {
         let dir1_idx = lines.iter().position(|l| l.contains("dir1")).unwrap();
         let subdir_idx = lines.iter().position(|l| l.contains("subdir")).unwrap();
 
-        assert_eq!(subdir_idx - dir1_idx, 1, "pure directory structure needs no trailing");
+        assert_eq!(
+            subdir_idx - dir1_idx,
+            1,
+            "pure directory structure needs no trailing"
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -3478,7 +3490,10 @@ mod tests {
         let lines: Vec<&str> = result.content.lines().collect();
 
         let c_idx = lines.iter().position(|l| l.contains("c.txt")).unwrap();
-        assert!(c_idx + 1 < lines.len(), "should have trailing line after c.txt");
+        assert!(
+            c_idx + 1 < lines.len(),
+            "should have trailing line after c.txt"
+        );
         assert_eq!(lines[c_idx + 1], "    ", "trailing line should be 4 spaces");
     }
 
@@ -3626,7 +3641,10 @@ mod tests {
 
         renderer.push_level(false);
         let child2_trailing = renderer.pop_level();
-        assert!(child2_trailing.is_none(), "empty dir child2 should have no trailing");
+        assert!(
+            child2_trailing.is_none(),
+            "empty dir child2 should have no trailing"
+        );
 
         let parent_trailing = renderer.pop_level();
 
@@ -3672,7 +3690,10 @@ mod tests {
 
         let trailing = renderer.pop_level();
 
-        assert!(trailing.is_some(), "last child is file, should have trailing");
+        assert!(
+            trailing.is_some(),
+            "last child is file, should have trailing"
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -3705,7 +3726,9 @@ mod tests {
         };
 
         let result = render(&stats, &config);
-        assert!(result.content.contains("root/file.txt") || result.content.contains("root\\file.txt"));
+        assert!(
+            result.content.contains("root/file.txt") || result.content.contains("root\\file.txt")
+        );
     }
 
     #[test]
@@ -3727,7 +3750,7 @@ mod tests {
         };
 
         let result = render(&stats, &config);
-        assert!(result.content.len() > 0);
+        assert!(!result.content.is_empty());
         assert_eq!(result.directory_count, 0);
         assert_eq!(result.file_count, 0);
     }
@@ -3847,8 +3870,16 @@ mod tests {
     #[test]
     fn should_handle_very_large_file_sizes() {
         let result = format_size_human(u64::MAX);
-        assert!(result.ends_with(" TB"), "very large size should be in TB, got: {}", result);
-        assert!(result.contains("16777216"), "should be approximately 16777216 TB, got: {}", result);
+        assert!(
+            result.ends_with(" TB"),
+            "very large size should be in TB, got: {}",
+            result
+        );
+        assert!(
+            result.contains("16777216"),
+            "should be approximately 16777216 TB, got: {}",
+            result
+        );
     }
 
     #[test]
@@ -3959,8 +3990,8 @@ mod tests {
             let before_child = lines[child_idx - 1];
             let is_trailing = !before_child.is_empty()
                 && before_child
-                .chars()
-                .all(|c| c.is_whitespace() || c == '│' || c == '|');
+                    .chars()
+                    .all(|c| c.is_whitespace() || c == '│' || c == '|');
             assert!(
                 !is_trailing,
                 "should not have trailing line before last dir 'child', got: '{}'",
@@ -3975,7 +4006,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_between_batch_and_stream_modes() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4077,10 +4108,12 @@ mod tests {
             stream_lines.join("\n")
         );
 
-        for (i, (batch_line, stream_line)) in batch_lines.iter().zip(stream_lines.iter()).enumerate()
+        for (i, (batch_line, stream_line)) in
+            batch_lines.iter().zip(stream_lines.iter()).enumerate()
         {
             assert_eq!(
-                batch_line, stream_line,
+                batch_line,
+                stream_line,
                 "Line {} differs:\nBatch:  '{}'\nStream: '{}'",
                 i + 1,
                 batch_line,
@@ -4091,7 +4124,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_ascii_charset() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4169,7 +4202,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_directories_only() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4257,7 +4290,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_depth_limit() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4271,10 +4304,13 @@ mod tests {
         fs::write(root.join("level1").join("level2").join("file2.txt"), "2").unwrap();
         fs::create_dir(root.join("level1").join("level2").join("level3")).unwrap();
         fs::write(
-            root.join("level1").join("level2").join("level3").join("file3.txt"),
+            root.join("level1")
+                .join("level2")
+                .join("level3")
+                .join("file3.txt"),
             "3",
         )
-            .unwrap();
+        .unwrap();
 
         // Batch mode with depth limit
         let mut batch_config = Config::with_root(root.to_path_buf());
@@ -4352,7 +4388,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_trailing_lines_between_modes() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4443,7 +4479,8 @@ mod tests {
             batch_trailing.iter().zip(stream_trailing.iter())
         {
             assert_eq!(
-                batch_line, stream_line,
+                batch_line,
+                stream_line,
                 "trailing line content should match.\n\
                  Batch line {} (idx {}): '{}'\n\
                  Stream line {} (idx {}): '{}'",
@@ -4459,7 +4496,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_file_sizes() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4531,7 +4568,9 @@ mod tests {
         let stream_lines = normalize(&stream_output);
 
         // Verify sizes are present
-        let has_size_info = batch_lines.iter().any(|l| l.contains("KB") || l.contains("MB") || l.contains("B"));
+        let has_size_info = batch_lines
+            .iter()
+            .any(|l| l.contains("KB") || l.contains("MB") || l.contains("B"));
         assert!(has_size_info, "output should contain file size information");
 
         assert_eq!(
@@ -4542,7 +4581,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_empty_directories() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4620,7 +4659,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_no_indent_mode() {
-        use crate::scan::{scan, scan_streaming, StreamEvent};
+        use crate::scan::{StreamEvent, scan, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
