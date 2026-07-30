@@ -1,871 +1,231 @@
-# `tree++`: 完整参数说明和示例文档
+# `tree++` 0.6.0 参数说明
 
-本文档简述 [tree++](https://github.com/Water-Run/treepp) 所支持的全部参数与使用示例。
+*[English](./OPTIONS.md)*
 
-## 模拟目录
+`tree++` 是仅支持 Windows 的命令行程序。
 
-指令的示例输出基于此模拟目录：
+## 语法
 
-```powershell
-PS D:\数据\Rust\tree++> treepp /f
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-> `treepp /F` 与 Windows 原生 `tree /F` 行为完全一致（diff级别）：显示卷头信息和树形结构。直接执行 `treepp` 时亦保持原始语义仅展示目录结构。
-
-## 全局用法
-
-```powershell
+```text
 treepp [<PATH>] [<OPTIONS>...]
 ```
 
-- `<PATH>`：可选，默认为当前目录。未指定路径时根路径显示为 `X:.` 格式；显式指定路径时显示为完整大写路径。
-- `<OPTIONS>`：可重复、可混用。支持下表列出的 `--`（GNU，大小写敏感）、`-`（短参数，大小写敏感）与 `/`（CMD，大小写不敏感）三种形式。
-
-## 输出模式说明
-
-`tree++` 支持两种输出模式：
-
-### 流式输出（默认）
-
-边扫描边渲染边输出，实现实时滚动效果。适用于大多数交互式场景。
-
-### 批处理模式
-
-通过 `--batch`（`-b` / `/B`）显式启用。完整扫描后再统一输出。以下功能**需要批处理模式**：
-
-- 结构化输出格式（JSON、YAML、TOML）
-- `/DU`（目录累计大小，需要完整树计算）
-- `/T`（多线程扫描）
-
-## 指令的具体说明
-
-### `/?`: 显示帮助
-
-**功能：** 显示完整的参数帮助信息。
-
-**语法：**
+`PATH` 默认为当前目录，可以放在参数之前、之间或之后，最多只能指定一个路径。
+使用 `--` 终止参数解析：
 
 ```powershell
-treepp (--help | -h | /?)
+treepp /F -- -switch-like-directory
 ```
 
-**示例：**
+三种参数风格可以混用：
 
-```powershell
-PS D:\数据\Rust\tree++> treepp /?
-tree++: A much better Windows tree command.
+- `/F`、`/DU` 等 CMD 参数不区分 ASCII 大小写；
+- `-f`、`-H` 等短参数区分大小写；
+- `--files` 等长参数区分大小写，带值的参数也支持
+  `--option=value`。
 
-Usage:
-  treepp [<PATH>] [<OPTIONS>...]
+除 `--include` 和 `--exclude` 外，每个参数最多出现一次。
+`--auto-exclude` 与 `--no-auto-exclude` 冲突。
 
-Options:
-  --help, -h, /?              Show help information
-  --version, -v, /V           Show version information
-  --batch, -b, /B             Use batch processing mode
-  --ascii, -a, /A             Draw the tree using ASCII characters
-  --files, -f, /F             Show files
-  --full-path, -p, /FP        Show full paths
-  --human-readable, -H, /HR   Show file sizes in human-readable format
-  --no-indent, -i, /NI        Do not display tree connector lines
-  --reverse, -r, /R           Sort in reverse order
-  --size, -s, /S              Show file size (bytes)
-  --date, -d, /DT             Show last modified date
-  --exclude, -I, /X <PATTERN> Exclude files matching the pattern
-  --level, -L, /L <N>         Limit recursion depth
-  --include, -m, /M <PATTERN> Show only files matching the pattern
-  --disk-usage, -u, /DU       Show cumulative directory sizes (requires --batch)
-  --report, -e, /RP           Show summary statistics at the end
-  --no-win-banner, -N, /NB    Do not show the Windows native tree banner/header
-  --silent, -l, /SI           Silent mode (requires --output)
-  --output, -o, /O <FILE>     Write output to a file (.txt, .json, .yml, .toml)
-                              Note: JSON/YAML/TOML formats require --batch
-  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 32)
-  --gitignore, -g, /G         Respect .gitignore
-  --no-auto-exclude, /NAE     Disable default generated/cache directory exclusions
+## 执行与输出模式
 
-More info: https://github.com/Water-Run/treepp
-```
+默认是流式文本模式：每次读取并排序一个目录，在遍历过程中输出完整行；当
+stdout 是交互式终端时会定期刷新，不在内存中保留整棵树。
 
-### `/V`: 显示版本
+`--batch` 会在内存中构造可见结果，启用有上限的 Rayon 线程池、目录累计
+大小和结构化格式。默认线程数是 `min(可用逻辑处理器数, 8)`，且至少为 1。
 
-**功能：** 输出当前版本信息。
+默认格式是文本。JSON、YAML、TOML 必须使用 `--batch`。
 
-**语法：**
+## 完整参数表
 
-```powershell
-treepp (--version | -v | /V)
-```
+| 等价参数 | 值 | 含义 |
+|---|---:|---|
+| `--help` `-h` `/?` | — | 显示帮助并退出 |
+| `--version` `-v` `/V` | — | 显示版本并退出 |
+| `--files` `-f` `/F` | — | 包含文件 |
+| `--full-path` `-p` `/FP` | — | 每个条目显示完整路径 |
+| `--size` `-s` `/S` | — | 显示文件字节数 |
+| `--human-readable` `-H` `/HR` | — | 显示易读文件大小；隐含 `/S` |
+| `--date` `-d` `/DT` | — | 显示最后修改时间 |
+| `--disk-usage` `-u` `/DU` | — | 显示目录递归字节总数；隐含 `/S`，需要 `/B` |
+| `--ascii` `-a` `/A` | — | 使用 ASCII 连接线 |
+| `--no-indent` `-i` `/NI` | — | 不显示连接符 |
+| `--reverse` `-r` `/R` | — | 反转确定性顺序 |
+| `--level` `-L` `/L` | 非负整数 | 限制可见递归深度 |
+| `--include` `-m` `/M` | glob | 包含匹配文件；可重复 |
+| `--exclude` `-I` `/X` | glob | 排除匹配的文件或目录名称；可重复 |
+| `--gitignore` `-g` `/G` | — | 应用继承的 `.gitignore` 规则 |
+| `--auto-exclude` `/AE` | — | 启用开发目录排除预设 |
+| `--no-auto-exclude` `/NAE` | — | 显式保持预设关闭 |
+| `--all` `-k` `/AL` | — | 包含带 Windows 隐藏属性的条目 |
+| `--report` `-e` `/RP` | — | 追加可见条目统计和耗时 |
+| `--no-win-banner` `-N` `/NB` | — | 不获取、不渲染原生 banner |
+| `--silent` `-l` `/SI` | — | 不写 stdout 和成功通知；需要真实输出文件 |
+| `--output` `-o` `/O` | 文件或 `-` | 同时写文件，或显式选择 stdout |
+| `--format` `/FMT` | `text`、`json`、`yaml`、`toml` | 选择输出格式 |
+| `--errors` `-E` `/ERR` | `warn`、`strict`、`ignore` | 选择可恢复扫描错误策略 |
+| `--batch` `-b` `/B` | — | 启用批处理 |
+| `--thread` `-t` `/T` | 正整数 | 设置批处理扫描线程；需要 `/B` |
 
-**示例：**
+## 文本布局
 
-```powershell
-PS D:\数据\Rust\tree++> treepp /v
-tree++ version 0.1.0
+默认 Unicode 连接线采用原生四列宽布局：
 
-A much better Windows tree command.
-
-author: WaterRun
-link: https://github.com/Water-Run/treepp
-```
-
-### `/B`: 批处理模式
-
-**功能：** 启用批处理模式，完整扫描后再统一输出。某些功能（如结构化输出、磁盘用量计算、多线程扫描）需要此模式。
-
-**语法：**
-
-```powershell
-treepp (--batch | -b | /B) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /b /f /du
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore        1698
-│  Cargo.lock        19029
-│  Cargo.toml        1028
-│  LICENSE        35821
-│  OPTIONS-zh.md        19048
-│  OPTIONS.md        18812
-│  README-zh.md        4487
-│  README.md        4915
+```text
+├───
+└───
 │
-└─src        387614
-        cli.rs        68292
-        config.rs        41695
-        error.rs        28022
-        main.rs        11041
-        output.rs        25693
-        render.rs        118425
-        scan.rs        94446
 ```
 
-### `/A`: 使用 ASCII 字符绘制树
+`/A` 使用 `+---`、`\---`、`|   `；`/NI` 保留层级空格但去掉连接符。
+文件先于子目录输出，名称使用确定性的 Windows 不区分大小写排序；`/R`
+反转这个顺序。
 
-**功能：** 以 ASCII 树形字符输出，兼容 `tree /A`。
+不指定 `/F` 时，文件不可见，也不计入 `/RP` 文件数。`/DU` 仍会读取计算
+累计大小所需的后代，但 `/L` 继续限制可见节点、结构化 children 和统计数。
 
-**语法：**
+默认显示原生 banner。每次运行只从
+`%SystemRoot%\System32\tree.com` 获取一次，并使用当前 Windows OEM
+代码页严格解码；探测使用保证不存在的路径，不写文件系统。获取、解码或解析
+失败会以输出错误码 3 终止；`/NB` 可完全跳过探测。
+
+## 深度、匹配和可见性
+
+根目录深度是 0：
+
+- `/L 0` 只显示根以及请求的 header/report；
+- `/L 1` 显示直接子项；
+- 更大值按相应层数显示后代。
+
+glob 按 ASCII 不区分大小写匹配条目名称：
+
+- `/M` 只限制文件；目录仍会遍历，以便发现匹配后代；
+- `/X` 排除匹配文件以及匹配目录的整个子树；
+- 多个 `/M` 之间是 OR，多个 `/X` 之间也是 OR；
+- `/G` 通过同一扫描管线加载并继承 `.gitignore` 规则。
+
+带 Windows 隐藏属性的条目默认被排除，使用 `/AL` 才显示。目录 reparse
+point 和符号链接在其余规则允许时会显示，但不会递归，以避免循环。
+
+`/AE` 按名称（不区分 ASCII 大小写）排除以下目录：
+
+```text
+.git .hg .idea .mypy_cache .next .node .nuxt .pytest_cache
+.ruff_cache .svn .venv .vscode __pycache__ build dist
+node_modules target venv
+```
+
+此预设默认关闭，只作用于目录，不作用于同名文件。
+
+## 扫描错误策略
+
+可恢复错误包括打开/迭代目录、读取目录项或 metadata，以及读取、解析、
+构建 `.gitignore` 规则失败。
+
+| 策略 | 行为 | 只有可恢复错误时的退出码 |
+|---|---|---:|
+| `warn`（默认） | 继续，保留排序后的诊断，并向 stderr 写警告 | 0 |
+| `strict` | 遇到第一条诊断立即停止 | 2 |
+| `ignore` | 继续，不保留诊断详情 | 0 |
+
+`warn` 和 `ignore` 都会令结构化文档中的 `complete` 为 `false`。大小溢出
+等不可恢复扫描错误不受策略影响，始终退出 2。
+
+文本警告只写 stderr。结构化输出保存稳定的诊断记录；`warn` 下也会向
+stderr 报告。人类可读诊断中的控制字符会被转义。
+
+## 输出目标
+
+不指定 `--output` 时只写 stdout。指定真实输出路径时，同一内容默认同时写
+stdout 和文件；加 `/SI` 后只写文件。`--output -` 显式选择 stdout，
+不能与 `/SI` 组合。
+
+未指定 `--format` 时，真实输出路径根据 `.json`、`.yml`、`.yaml`、
+`.toml` 推断格式，其他扩展名均为文本。显式 `--format` 优先于扩展名。
+
+文件输出采用事务流程：
+
+1. 创建缺失的父目录；
+2. 在目标目录创建唯一临时文件，写入、刷新并同步；
+3. 全部成功后才以临时文件原子替换目标；
+4. 扫描自动排除输出目标和活动临时文件，包括指向同一文件的等价路径。
+
+因此渲染、序列化或文件写入失败时，已有目标文件保持不变。流式 stdout
+中已经被观察到的前缀无法回滚。
+
+文件提交成功后，程序向 stderr 写 `output: <path>`。`/SI` 会隐藏这条
+通知，但不会隐藏扫描警告或致命错误。结构化 stdout 不会被通知污染。
+
+## 结构化输出
+
+JSON、YAML、TOML 序列化同一个递归 `treepp.pretty.v2` 文档，并以一个
+换行结束：
+
+```text
+schema
+complete
+diagnostics[]
+summary?                 # 使用 /RP 时存在
+root
+  type = directory
+  name
+  path                   # 根始终存在
+  modified?              # /DT
+  disk_usage?            # /DU
+  children[]
+    type = directory | file
+    name
+    path?                # 后代使用 /FP 时存在
+    modified?            # /DT
+    disk_usage? | size?  # 目录 /DU；文件 /S 或 /HR
+    children[]?          # 仅目录
+```
+
+v2 不提供旧 schema 兼容开关。可选字段直接省略，不序列化为 `null`；所有
+格式中的字节数都是整数；时间为 UTC RFC 3339、毫秒精度；node 顺序与文本
+一致，并遵守 `/R`。
+
+TOML 整数不能超过 `i64::MAX`；越界属于输出错误，不会替换已有目标文件。
+
+## 常用示例
 
 ```powershell
-treepp (--ascii | -a | /A) [<PATH>]
+# 原生风格文件树，不探测 banner
+treepp C:\src /F /NB
+
+# 两个包含 glob、一个排除目录、隐藏条目和深度 3
+treepp C:\src /F /AL /L 3 /M *.rs /M *.toml /X target
+
+# 可见目录累计大小和统计，使用四个批处理线程
+treepp C:\src /B /F /DU /RP /T 4
+
+# stdout 输出纯 JSON
+treepp C:\src /B /F /S /DT /RP --format json
+
+# 只原子写入 YAML 文件
+treepp C:\src /B /F --format yaml /O reports\tree.yaml /SI
+
+# 第一条可恢复扫描错误即失败
+treepp C:\src /F --errors strict
 ```
 
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /a
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-\---src
-```
-
-### `/F`: 显示文件
-
-**功能：** 在目录树中列出文件条目。
-
-**语法：**
-
-```powershell
-treepp (--files | -f | /F) [<PATH>]
-```
-
-**示例（与 `/A` 组合）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /a /f
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-|   .gitignore
-|   Cargo.lock
-|   Cargo.toml
-|   LICENSE
-|   OPTIONS-zh.md
-|   OPTIONS.md
-|   README-zh.md
-|   README.md
-|
-\---src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-### `/FP`: 显示完整路径
-
-**功能：** 以绝对路径展示所有条目。
-
-**语法：**
-
-```powershell
-treepp (--full-path | -p | /FP) [<PATH>]
-```
-
-**示例（与 `/F` 组合）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /fp
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  D:\数据\Rust\tree++\.gitignore
-│  D:\数据\Rust\tree++\Cargo.lock
-│  D:\数据\Rust\tree++\Cargo.toml
-│  D:\数据\Rust\tree++\LICENSE
-│  D:\数据\Rust\tree++\OPTIONS-zh.md
-│  D:\数据\Rust\tree++\OPTIONS.md
-│  D:\数据\Rust\tree++\README-zh.md
-│  D:\数据\Rust\tree++\README.md
-│
-└─D:\数据\Rust\tree++\src
-        D:\数据\Rust\tree++\src\cli.rs
-        D:\数据\Rust\tree++\src\config.rs
-        D:\数据\Rust\tree++\src\error.rs
-        D:\数据\Rust\tree++\src\main.rs
-        D:\数据\Rust\tree++\src\output.rs
-        D:\数据\Rust\tree++\src\render.rs
-        D:\数据\Rust\tree++\src\scan.rs
-
-```
-
-### `/HR`: 人类可读文件大小
-
-**功能：** 将文件大小转换为 B/KB/MB/GB/TB 等易读单位。启用此选项会自动启用 `/S`。
-
-**语法：**
-
-```powershell
-treepp (--human-readable | -H | /HR) [<PATH>]
-```
-
-**示例（`/HR /F`）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /hr /f
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore        1.7 KB
-│  Cargo.lock        18.6 KB
-│  Cargo.toml        1.0 KB
-│  LICENSE        35.0 KB
-│  OPTIONS-zh.md        18.6 KB
-│  OPTIONS.md        18.4 KB
-│  README-zh.md        4.4 KB
-│  README.md        4.8 KB
-│
-└─src
-        cli.rs        66.7 KB
-        config.rs        40.7 KB
-        error.rs        27.4 KB
-        main.rs        10.8 KB
-        output.rs        25.1 KB
-        render.rs        115.6 KB
-        scan.rs        92.2 KB
-
-```
-
-### `/S`: 显示文件大小（字节）
-
-**功能：** 显示文件字节数，可与 `/HR` 联用转换为人类可读格式。
-
-**语法：**
-
-```powershell
-treepp (--size | -s | /S) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore        1698
-│  Cargo.lock        19029
-│  Cargo.toml        1028
-│  LICENSE        35821
-│  OPTIONS-zh.md        19048
-│  OPTIONS.md        18812
-│  README-zh.md        4487
-│  README.md        4915
-│
-└─src
-        cli.rs        68292
-        config.rs        41695
-        error.rs        28022
-        main.rs        11041
-        output.rs        25693
-        render.rs        118425
-        scan.rs        94446
-
-```
-
-### `/NI`: 不显示树形连接线
-
-**功能：** 用纯空格缩进取代树形符号（每层 2 个空格）。
-
-**语法：**
-
-```powershell
-treepp (--no-indent | -i | /NI) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /ni
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-.gitignore
-Cargo.lock
-Cargo.toml
-LICENSE
-OPTIONS-zh.md
-OPTIONS.md
-README-zh.md
-README.md
-src
-  cli.rs
-  config.rs
-  error.rs
-  main.rs
-  output.rs
-  render.rs
-  scan.rs
-```
-
-### `/R`: 逆序排序
-
-**功能：** 将当前排序结果倒序输出。
-
-**语法：**
-
-```powershell
-treepp (--reverse | -r | /R) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /r
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  README.md
-│  README-zh.md
-│  OPTIONS.md
-│  OPTIONS-zh.md
-│  LICENSE
-│  Cargo.toml
-│  Cargo.lock
-│  .gitignore
-│
-└─src
-        scan.rs
-        render.rs
-        output.rs
-        main.rs
-        error.rs
-        config.rs
-        cli.rs
-
-```
-
-# `/AL`: 显示隐藏文件
-
-**功能：** 显示具有 Windows 隐藏属性的文件和目录。默认情况下，`tree++` 会忽略设置了隐藏属性的文件和目录。
-
-**语法：**
-
-```powershell
-treepp (--all | -k | /AL) [<PATH>]
-```
-
-**示例(以典型的演示文稿示例)：**
-
-```powershell
-PS D:\演示> treepp /al /f
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:\演示文稿示例
-    tree++介绍.pptx
-    ~$tree++介绍.pptx
-```
-
-### `/DT`: 显示最后修改日期
-
-**功能：** 在条目后追加文件/目录的最后修改时间，格式为 `YYYY-MM-DD HH:MM:SS`（本地时区）。
-
-**语法：**
-
-```powershell
-treepp (--date | -d | /DT) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /dt
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore        2026-01-09 14:33:52
-│  Cargo.lock        2026-01-06 15:23:37
-│  Cargo.toml        2026-01-06 15:23:31
-│  LICENSE        2025-12-09 15:04:28
-│  OPTIONS-zh.md        2026-01-12 16:42:14
-│  OPTIONS.md        2026-01-09 14:45:31
-│  README-zh.md        2026-01-12 14:27:31
-│  README.md        2026-01-12 14:28:12
-│
-└─src        2026-01-12 16:37:36
-        cli.rs        2026-01-08 14:24:42
-        config.rs        2026-01-12 09:34:42
-        error.rs        2026-01-08 14:19:05
-        main.rs        2026-01-12 16:28:17
-        output.rs        2026-01-08 14:22:43
-        render.rs        2026-01-12 16:24:44
-        scan.rs        2026-01-12 16:37:36
-
-```
-
-### `/X`: 排除匹配项
-
-**功能：** 忽略与模式匹配的文件或目录。支持通配符 `*` 和 `?`。可多次指定以排除多个模式。
-
-**语法：**
-
-```powershell
-treepp (--exclude | -I | /X) <PATTERN> [<PATH>]
-```
-
-**示例（排除 `*.md`）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /x *.md
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-**示例（排除多个模式）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /x *.md /x LICENSE
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-### `/L`: 限制递归深度
-
-**功能：** 指定最大递归层级。`0` 表示仅显示根目录本身，`1` 表示根目录及其直接子项。
-
-**语法：**
-
-```powershell
-treepp (--level | -L | /L) <LEVEL> [<PATH>]
-```
-
-**示例（仅展示 1 层）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /l 1
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-```
-
-### `/M`: 仅显示匹配项
-
-**功能：** 只保留符合模式的文件条目（目录始终显示以保持结构）。支持通配符。可多次指定。
-
-**语法：**
-
-```powershell
-treepp (--include | -m | /M) <PATTERN> [<PATH>]
-```
-
-**示例（仅显示 `*.rs`）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /m *rs
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-### `/DU`: 显示目录累计大小
-
-**功能：** 统计每个目录的累计磁盘用量（递归计算所有子文件大小之和）。常与 `/HR` 配合使用。启用此选项会自动启用 `/S`。
-
-> **注意：** 此选项需要批处理模式（`/B`），因为需要完整扫描树后才能计算累计大小。
-
-**语法：**
-
-```powershell
-treepp (--disk-usage | -u | /DU) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /b /du /hr
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-└─src        378.5 KB
-```
-
-### `/RP`: 显示末尾统计信息
-
-**功能：** 在输出末尾追加统计信息汇总，包括目录数、文件数（若启用 `/F`）和扫描耗时。
-
-**语法：**
-
-```powershell
-treepp (--report | -e | /RP) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /rp
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-1 directory, 15 files in 0.002s
-```
-
-### `/NB`: 不显示 Windows 原生样板信息
-
-**功能：** 省略 Windows 原生 `tree` 的卷信息和序列号输出（前两行）。
-
-**语法：**
-
-```powershell
-treepp (--no-win-banner | -N | /NB) [<PATH>]
-```
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /nb
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-> **性能提示：** 样板信息是通过在 `X:\__tree++__` 目录执行原生 `tree` 命令获取的。在性能敏感场景建议开启此选项。
-
-### `/SI`: 终端静默
-
-**功能：** 禁止向标准输出写入结果。
-
-> **限制：** 必须与 `/O` 搭配使用，否则将报错。单独使用静默模式没有意义（无任何输出产生）。
-
-**语法：**
-
-```powershell
-treepp (--silent | -l | /SI) [<PATH>]
-```
-
-**示例（`/F /O tree.txt /SI`）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /o tree.txt /si
-```
-
-### `/O`: 输出到文件
-
-**功能：** 将结果持久化到文件。支持的格式由扩展名决定，默认仍同时输出到控制台，可配合 `/SI` 静默。
-
-**语法：**
-
-```powershell
-treepp (--output | -o | /O) <FILE> [<PATH>]
-```
-
-**支持的扩展名：**
-
-| 扩展名            | 格式   | 是否需要 `/B` |
-|----------------|------|-----------|
-| `.txt`         | 纯文本  | 否         |
-| `.json`        | JSON | 是         |
-| `.yml` `.yaml` | YAML | 是         |
-| `.toml`        | TOML | 是         |
-
-> **注意：** 结构化输出格式（JSON/YAML/TOML）需要批处理模式（`/B`）。
-
-**示例（TXT 格式，无需 `/B`）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /o tree.txt
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│  tree.txt
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-
-Output written to: tree.txt
-```
-
-**示例（JSON 格式，需要 `/B`）：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /b /f /o tree.json
-{
-  ".gitignore": {},
-  "Cargo.lock": {},
-  "Cargo.toml": {},
-  "LICENSE": {},
-  "OPTIONS-zh.md": {},
-  "OPTIONS.md": {},
-  "README-zh.md": {},
-  "README.md": {},
-  "src": {
-    "cli.rs": {},
-    "config.rs": {},
-    "error.rs": {},
-    "main.rs": {},
-    "output.rs": {},
-    "render.rs": {},
-    "scan.rs": {}
-  },
-  "tree.txt": {}
-}
-output: tree.json
-```
-
-### `/T`: 扫描线程数
-
-**功能：** 指定扫描线程数量。值必须为正整数。
-
-> **限制：** 此选项需要批处理模式（`/B`）。
-
-**语法：**
-
-```powershell
-treepp (--thread | -t | /T) <N> [<PATH>]
-```
-
-**默认值：** 8
-
-**示例：**
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /b /f /t 16
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│  tree.json
-│  tree.txt
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-
-### `/G`: 遵循 `.gitignore`
-
-**功能：** 解析每级目录中的 `.gitignore` 文件，自动忽略匹配条目。支持规则链继承：子目录继承父目录规则，同时应用自身规则。
-
-**语法：**
-
-```powershell
-treepp (--gitignore | -g | /G) [<PATH>]
-```
-
-**示例：**
-
-假设 `.gitignore` 中包含 `target/` 和 `*.log`，使用 `/G` 后这些条目将被忽略：
-
-```powershell
-PS D:\数据\Rust\tree++> treepp /f /g
-卷 存储 的文件夹 PATH 列表
-卷序列号为 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│  tree.json
-│  tree.txt
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-```
-
-## 参数限制汇总
-
-| 参数    | 限制说明                                                        |
-|-------|-------------------------------------------------------------|
-| `/SI` | 必须与 `/O` 搭配使用                                               |
-| `/T`  | 值必须为正整数（≥1），且需要 `/B`                                        |
-| `/L`  | 值必须为非负整数（≥0）                                                |
-| `/DU` | 需要 `/B`                                                     |
-| `/O`  | 扩展名必须为 `.txt`、`.json`、`.yml`、`.yaml` 或 `.toml`；结构化格式需要 `/B` |
+## 限制汇总
+
+- `/DU` 需要 `/B`；
+- JSON、YAML、TOML 需要 `/B`；
+- `/T` 需要 `/B`，且必须大于 0；
+- `/L` 接受 0 或正整数；
+- `/SI` 需要真实输出文件，与 `/O -` 冲突；
+- `/AE` 与 `/NAE` 冲突；
+- 只有 `/M`、`/X` 可重复；
+- 只能指定 0 或 1 个路径。
 
 ## 退出码
 
-| 退出码 | 含义   |
-|-----|------|
-| 0   | 成功   |
-| 1   | 参数错误 |
-| 2   | 扫描错误 |
-| 3   | 输出错误 |
+| 代码 | 含义 |
+|---:|---|
+| 0 | 成功，包括仅发生可恢复错误的 `warn`/`ignore` 扫描 |
+| 1 | CLI 或配置错误 |
+| 2 | 扫描或匹配失败 |
+| 3 | 渲染、banner、序列化、stdout/stderr 或文件输出失败 |

@@ -5,7 +5,6 @@
 //! - **Output strategies**: stdout, file writing, silent mode (file only)
 //! - **Multiple formats**: txt/json/yml/toml with fixed serialization schema
 //! - **File writing**: overwrite strategy with atomic semantics
-//! - **Streaming output**: `StreamWriter` for immediate flush streaming
 //!
 //! File: src/output.rs
 //! Author: WaterRun
@@ -13,846 +12,545 @@
 
 #![forbid(unsafe_code)]
 
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Stdout, StdoutLock, Write};
-use std::path::Path;
+mod path_identity;
+mod schema;
+mod structured;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+pub use path_identity::ScanExclusions;
+pub use schema::{
+    DiagnosticKind, DiagnosticOperation, DiagnosticRecord, SCHEMA_VERSION, StructuredDocument,
+    StructuredNode, StructuredSummary, serialize_json, serialize_toml, serialize_yaml,
+};
+pub use structured::build_document;
+
+use std::fs;
+use std::io::{self, BufWriter, LineWriter, Write};
+use std::path::{Path, PathBuf};
+
+use tempfile::NamedTempFile;
 
 use crate::config::{Config, OutputFormat};
 use crate::error::OutputError;
-use crate::render::RenderResult;
-use crate::scan::{EntryKind, TreeNode};
-
-// ============================================================================
-// Constants
-// ============================================================================
-
-/// Schema version for structured output formats.
-const SCHEMA_VERSION: &str = "treepp.pretty.v1";
-
-// ============================================================================
-// Streaming Writer
-// ============================================================================
-
-/// A streaming writer that flushes immediately after each write.
-///
-/// Wraps stdout with automatic flushing to provide real-time scrolling output.
-///
-/// # Examples
-///
-/// ```no_run
-/// use treepp::output::StreamWriter;
-///
-/// let stdout = std::io::stdout();
-/// let mut writer = StreamWriter::new(&stdout);
-/// writer.write_line("├─src").unwrap();
-/// writer.write("Header content\n").unwrap();
-/// ```
-pub struct StreamWriter<'a> {
-    handle: StdoutLock<'a>,
-}
-
-impl<'a> StreamWriter<'a> {
-    /// Creates a new streaming writer from a stdout reference.
-    ///
-    /// # Arguments
-    ///
-    /// * `stdout` - Reference to the standard output handle.
-    ///
-    /// # Returns
-    ///
-    /// A new `StreamWriter` instance with the stdout locked.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use treepp::output::StreamWriter;
-    ///
-    /// let stdout = std::io::stdout();
-    /// let writer = StreamWriter::new(&stdout);
-    /// ```
-    #[must_use]
-    pub fn new(stdout: &'a Stdout) -> Self {
-        Self {
-            handle: stdout.lock(),
-        }
-    }
-
-    /// Writes a line and flushes immediately.
-    ///
-    /// Automatically appends a newline character.
-    ///
-    /// # Arguments
-    ///
-    /// * `line` - The line content to write (without trailing newline).
-    ///
-    /// # Returns
-    ///
-    /// `Ok(())` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `OutputError::StdoutFailed` if writing or flushing fails.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use treepp::output::StreamWriter;
-    ///
-    /// let stdout = std::io::stdout();
-    /// let mut writer = StreamWriter::new(&stdout);
-    /// writer.write_line("├─src").unwrap();
-    /// writer.write_line("└─tests").unwrap();
-    /// ```
-    pub fn write_line(&mut self, line: &str) -> Result<(), OutputError> {
-        writeln!(self.handle, "{}", line)?;
-        self.handle.flush()?;
-        Ok(())
-    }
-
-    /// Writes a string without appending a newline and flushes.
-    ///
-    /// # Arguments
-    ///
-    /// * `content` - The content to write.
-    ///
-    /// # Returns
-    ///
-    /// `Ok(())` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `OutputError::StdoutFailed` if writing or flushing fails.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use treepp::output::StreamWriter;
-    ///
-    /// let stdout = std::io::stdout();
-    /// let mut writer = StreamWriter::new(&stdout);
-    /// writer.write("Header: ").unwrap();
-    /// writer.write("value\n").unwrap();
-    /// ```
-    pub fn write(&mut self, content: &str) -> Result<(), OutputError> {
-        write!(self.handle, "{}", content)?;
-        self.handle.flush()?;
-        Ok(())
-    }
-}
-
-// ============================================================================
-// Structured Output Schema
-// ============================================================================
-
-/// Directory node in the structured output format.
-///
-/// Represents a directory with its files and subdirectories.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DirNode {
-    /// Node type, always "dir" for directories.
-    #[serde(rename = "type")]
-    pub node_type: String,
-    /// List of file names in this directory.
-    pub files: Vec<String>,
-    /// Map of subdirectory names to their nodes.
-    pub dirs: std::collections::BTreeMap<String, DirNode>,
-    /// File size in bytes (only when show_size is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-    /// Disk usage for directory (only when show_disk_usage is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disk_usage: Option<u64>,
-    /// Last modification date (only when show_date is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modified: Option<String>,
-}
-
-impl DirNode {
-    /// Creates a new directory node.
-    #[must_use]
-    fn new() -> Self {
-        Self {
-            node_type: "dir".to_string(),
-            files: Vec::new(),
-            dirs: std::collections::BTreeMap::new(),
-            size: None,
-            disk_usage: None,
-            modified: None,
-        }
-    }
-}
-
-/// File entry with optional metadata.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct FileEntry {
-    /// File name.
-    pub name: String,
-    /// File size in bytes (only when show_size is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-    /// Last modification date (only when show_date is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modified: Option<String>,
-}
-
-/// Root node in the structured output format.
-///
-/// Contains the root path and directory structure.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct RootNode {
-    /// Root path display string.
-    pub path: String,
-    /// Node type, always "dir".
-    #[serde(rename = "type")]
-    pub node_type: String,
-    /// List of file names or file entries in root directory.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<Value>,
-    /// Map of subdirectory names to their nodes.
-    pub dirs: std::collections::BTreeMap<String, DirNode>,
-    /// Disk usage for root directory (only when show_disk_usage is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disk_usage: Option<u64>,
-}
-
-/// Top-level structure for structured output.
-///
-/// Contains schema version and root node.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredOutput {
-    /// Schema version identifier.
-    pub schema: String,
-    /// Root directory node.
-    pub root: RootNode,
-}
-
-// ============================================================================
-// Serialization Functions
-// ============================================================================
-
-/// Converts a `TreeNode` to a `DirNode` for structured output.
-///
-/// # Arguments
-///
-/// * `node` - The tree node to convert.
-/// * `config` - Configuration controlling which metadata to include.
-///
-/// # Returns
-///
-/// A `DirNode` representing the directory structure.
-fn tree_to_dir_node(node: &TreeNode, config: &Config) -> DirNode {
-    let mut dir_node = DirNode::new();
-
-    if config.render.show_disk_usage {
-        dir_node.disk_usage = node.disk_usage;
-    }
-
-    if config.render.show_date
-        && let Some(ref modified) = node.metadata.modified
-    {
-        dir_node.modified = Some(crate::render::format_datetime(modified));
-    }
-
-    let (files, dirs): (Vec<_>, Vec<_>) = node
-        .children
-        .iter()
-        .partition(|c| c.kind == EntryKind::File);
-
-    for file in files {
-        if config.scan.show_files {
-            dir_node.files.push(file.name.clone());
-        }
-    }
-
-    for subdir in dirs {
-        let sub_dir_node = tree_to_dir_node(subdir, config);
-        dir_node.dirs.insert(subdir.name.clone(), sub_dir_node);
-    }
-
-    dir_node
-}
-
-/// Converts a `TreeNode` to a `DirNode` with detailed file metadata.
-///
-/// # Arguments
-///
-/// * `node` - The tree node to convert.
-/// * `config` - Configuration controlling which metadata to include.
-///
-/// # Returns
-///
-/// A tuple of (files as Value array, dirs as BTreeMap).
-fn tree_to_detailed_content(
-    node: &TreeNode,
-    config: &Config,
-) -> (Vec<Value>, std::collections::BTreeMap<String, DirNode>) {
-    let mut files = Vec::new();
-    let mut dirs = std::collections::BTreeMap::new();
-
-    let (file_nodes, dir_nodes): (Vec<_>, Vec<_>) = node
-        .children
-        .iter()
-        .partition(|c| c.kind == EntryKind::File);
-
-    let needs_file_metadata =
-        (config.render.show_size || config.render.show_date) && config.scan.show_files;
-
-    for file in file_nodes {
-        if config.scan.show_files {
-            if needs_file_metadata {
-                let mut file_obj = serde_json::Map::new();
-                file_obj.insert("name".to_string(), Value::String(file.name.clone()));
-
-                if config.render.show_size {
-                    file_obj.insert("size".to_string(), Value::Number(file.metadata.size.into()));
-                }
-
-                if config.render.show_date
-                    && let Some(ref modified) = file.metadata.modified
-                {
-                    file_obj.insert(
-                        "modified".to_string(),
-                        Value::String(crate::render::format_datetime(modified)),
-                    );
-                }
-
-                files.push(Value::Object(file_obj));
-            } else {
-                files.push(Value::String(file.name.clone()));
-            }
-        }
-    }
-
-    for subdir in dir_nodes {
-        let sub_dir_node = tree_to_dir_node(subdir, config);
-        dirs.insert(subdir.name.clone(), sub_dir_node);
-    }
-
-    (files, dirs)
-}
-
-/// Creates the structured output from a tree node.
-///
-/// # Arguments
-///
-/// * `node` - The root tree node.
-/// * `config` - Configuration controlling serialization options.
-///
-/// # Returns
-///
-/// A `StructuredOutput` structure ready for serialization.
-fn create_structured_output(node: &TreeNode, config: &Config) -> StructuredOutput {
-    let root_path = format_root_path(&config.root_path);
-    let (files, dirs) = tree_to_detailed_content(node, config);
-
-    let mut root = RootNode {
-        path: root_path,
-        node_type: "dir".to_string(),
-        files,
-        dirs,
-        disk_usage: None,
-    };
-
-    if config.render.show_disk_usage {
-        root.disk_usage = node.disk_usage;
-    }
-
-    StructuredOutput {
-        schema: SCHEMA_VERSION.to_string(),
-        root,
-    }
-}
-
-/// Formats the root path for display in structured output.
-///
-/// # Arguments
-///
-/// * `path` - The root path.
-///
-/// # Returns
-///
-/// A formatted path string.
-fn format_root_path(path: &Path) -> String {
-    use std::path::Component;
-
-    if let Some(Component::Prefix(prefix)) = path.components().next() {
-        let prefix_str = prefix.as_os_str().to_string_lossy();
-        let chars: Vec<char> = prefix_str.chars().collect();
-
-        if chars.len() >= 2 && chars[1] == ':' {
-            return format!("{}:.", chars[0].to_ascii_uppercase());
-        }
-
-        if prefix_str.starts_with(r"\\?\") && chars.len() >= 6 && chars[5] == ':' {
-            return format!("{}:.", chars[4].to_ascii_uppercase());
-        }
-    }
-
-    path.to_string_lossy().into_owned()
-}
-
-/// Serializes a tree node to JSON format.
-///
-/// Produces a pretty-printed JSON string with the tree structure using
-/// the treepp.pretty.v1 schema.
-///
-/// # Arguments
-///
-/// * `node` - The root tree node to serialize.
-/// * `config` - Configuration controlling serialization options.
-///
-/// # Returns
-///
-/// A pretty-printed JSON string on success.
-///
-/// # Errors
-///
-/// Returns `OutputError::SerializationFailed` if JSON serialization fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::PathBuf;
-/// use treepp::config::Config;
-/// use treepp::scan::{TreeNode, EntryKind, EntryMetadata};
-/// use treepp::output::serialize_json;
-///
-/// let node = TreeNode::new(
-///     PathBuf::from("."),
-///     EntryKind::Directory,
-///     EntryMetadata::default(),
-/// );
-/// let config = Config::default();
-/// let json = serialize_json(&node, &config).unwrap();
-/// assert!(json.contains("treepp.pretty.v1"));
-/// ```
-pub fn serialize_json(node: &TreeNode, config: &Config) -> Result<String, OutputError> {
-    let output = create_structured_output(node, config);
-    serde_json::to_string_pretty(&output).map_err(|e| OutputError::json_error(e.to_string()))
-}
-
-/// Serializes a tree node to YAML format.
-///
-/// Produces a YAML string with the tree structure using the treepp.pretty.v1 schema.
-///
-/// # Arguments
-///
-/// * `node` - The root tree node to serialize.
-/// * `config` - Configuration controlling serialization options.
-///
-/// # Returns
-///
-/// A YAML string on success.
-///
-/// # Errors
-///
-/// Returns `OutputError::SerializationFailed` if YAML serialization fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::PathBuf;
-/// use treepp::config::Config;
-/// use treepp::scan::{TreeNode, EntryKind, EntryMetadata};
-/// use treepp::output::serialize_yaml;
-///
-/// let node = TreeNode::new(
-///     PathBuf::from("."),
-///     EntryKind::Directory,
-///     EntryMetadata::default(),
-/// );
-/// let config = Config::default();
-/// let yaml = serialize_yaml(&node, &config).unwrap();
-/// assert!(yaml.contains("treepp.pretty.v1"));
-/// ```
-pub fn serialize_yaml(node: &TreeNode, config: &Config) -> Result<String, OutputError> {
-    let output = create_structured_output(node, config);
-    serde_yaml::to_string(&output).map_err(|e| OutputError::yaml_error(e.to_string()))
-}
-
-/// Serializes a tree node to TOML format.
-///
-/// Produces a TOML string with the tree structure. Uses the treepp.pretty.v1 schema.
-///
-/// # Arguments
-///
-/// * `node` - The root tree node to serialize.
-/// * `config` - Configuration controlling serialization options.
-///
-/// # Returns
-///
-/// A pretty-printed TOML string on success.
-///
-/// # Errors
-///
-/// Returns `OutputError::SerializationFailed` if TOML serialization fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::PathBuf;
-/// use treepp::config::Config;
-/// use treepp::scan::{TreeNode, EntryKind, EntryMetadata};
-/// use treepp::output::serialize_toml;
-///
-/// let node = TreeNode::new(
-///     PathBuf::from("."),
-///     EntryKind::Directory,
-///     EntryMetadata::default(),
-/// );
-/// let config = Config::default();
-/// let toml_str = serialize_toml(&node, &config).unwrap();
-/// assert!(toml_str.contains("treepp.pretty.v1"));
-/// ```
-pub fn serialize_toml(node: &TreeNode, config: &Config) -> Result<String, OutputError> {
-    let output = create_structured_output(node, config);
-
-    // Convert to TOML-compatible structure
-    let toml_output = TomlOutput::from_structured(&output);
-
-    toml::to_string_pretty(&toml_output).map_err(|e| OutputError::toml_error(e.to_string()))
-}
-
-/// TOML-specific output structure.
-///
-/// TOML has limitations with heterogeneous arrays, so we use a slightly
-/// different structure for TOML output.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TomlOutput {
-    schema: String,
-    root: TomlRootNode,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TomlRootNode {
-    path: String,
-    #[serde(rename = "type")]
-    node_type: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    files: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    disk_usage: Option<u64>,
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    dirs: std::collections::BTreeMap<String, TomlDirNode>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TomlDirNode {
-    #[serde(rename = "type")]
-    node_type: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    files: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    disk_usage: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    modified: Option<String>,
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    dirs: std::collections::BTreeMap<String, TomlDirNode>,
-}
-
-impl TomlOutput {
-    fn from_structured(output: &StructuredOutput) -> Self {
-        let files: Vec<String> = output
-            .root
-            .files
-            .iter()
-            .filter_map(|v| match v {
-                Value::String(s) => Some(s.clone()),
-                Value::Object(obj) => obj.get("name").and_then(|n| n.as_str()).map(String::from),
-                _ => None,
-            })
-            .collect();
-
-        let dirs = output
-            .root
-            .dirs
-            .iter()
-            .map(|(k, v)| (k.clone(), TomlDirNode::from_dir_node(v)))
-            .collect();
-
-        Self {
-            schema: output.schema.clone(),
-            root: TomlRootNode {
-                path: output.root.path.clone(),
-                node_type: output.root.node_type.clone(),
-                files,
-                disk_usage: output.root.disk_usage,
-                dirs,
-            },
-        }
-    }
-}
-
-impl TomlDirNode {
-    fn from_dir_node(node: &DirNode) -> Self {
-        Self {
-            node_type: node.node_type.clone(),
-            files: node.files.clone(),
-            disk_usage: node.disk_usage,
-            modified: node.modified.clone(),
-            dirs: node
-                .dirs
-                .iter()
-                .map(|(k, v)| (k.clone(), Self::from_dir_node(v)))
-                .collect(),
-        }
-    }
-}
 
 // ============================================================================
 // Output Functions
 // ============================================================================
 
-/// Writes content to standard output.
-///
-/// Respects the silent mode configuration; if silent is enabled,
-/// no output is written.
-///
-/// # Arguments
-///
-/// * `content` - The content to write.
-/// * `config` - Configuration containing the silent mode flag.
-///
-/// # Returns
-///
-/// `Ok(())` on success or if silent mode is enabled.
-///
-/// # Errors
-///
-/// Returns `OutputError::StdoutFailed` if writing to stdout fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use treepp::config::Config;
-/// use treepp::output::write_stdout;
-///
-/// let config = Config::default();
-/// write_stdout("Hello, World!\n", &config).unwrap();
-/// ```
-pub fn write_stdout(content: &str, config: &Config) -> Result<(), OutputError> {
-    if config.output.silent {
-        return Ok(());
-    }
-
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    handle.write_all(content.as_bytes())?;
-    handle.flush()?;
-    Ok(())
+pub(crate) trait AtomicFileSink: Write {
+    fn temp_path(&self) -> &Path;
+    fn final_path(&self) -> &Path;
+    fn commit(self: Box<Self>) -> Result<PathBuf, OutputError>;
 }
 
-/// Writes content to a file.
-///
-/// Uses overwrite strategy and creates parent directories if needed.
-/// The write is buffered for performance.
-///
-/// # Arguments
-///
-/// * `content` - The content to write.
-/// * `path` - The destination file path.
-///
-/// # Returns
-///
-/// `Ok(())` on success.
-///
-/// # Errors
-///
-/// Returns `OutputError::FileCreateFailed` if the file cannot be created,
-/// or `OutputError::WriteFailed` if writing fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::Path;
-/// use treepp::output::write_file;
-///
-/// write_file("content", Path::new("output.txt")).unwrap();
-/// ```
-pub fn write_file(content: &str, path: &Path) -> Result<(), OutputError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent).map_err(|e| OutputError::FileCreateFailed {
-            path: path.to_path_buf(),
-            source: e,
+pub(crate) trait AtomicFileFactory {
+    fn prepare(&self, requested: &Path) -> Result<PreparedAtomicFile, OutputError>;
+}
+
+pub(crate) struct NamedTempFileFactory;
+
+pub(crate) struct PreparedAtomicFile {
+    sink: Box<dyn AtomicFileSink>,
+    exclusions: ScanExclusions,
+}
+
+impl NamedTempFileFactory {
+    fn prepare_resolved_target(
+        target: path_identity::ResolvedOutputTarget,
+    ) -> Result<PreparedAtomicFile, OutputError> {
+        let parent =
+            target
+                .resolved_path
+                .parent()
+                .ok_or_else(|| OutputError::InvalidOutputPath {
+                    path: target.resolved_path.clone(),
+                    reason: "output path has no parent directory".to_string(),
+                })?;
+        fs::create_dir_all(parent).map_err(|source| OutputError::CreateParentFailed {
+            path: parent.to_path_buf(),
+            source,
         })?;
-    }
-
-    let file = File::create(path).map_err(|e| OutputError::FileCreateFailed {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-
-    let mut writer = BufWriter::new(file);
-    writer
-        .write_all(content.as_bytes())
-        .map_err(|e| OutputError::WriteFailed {
-            path: path.to_path_buf(),
-            source: e,
+        let temporary =
+            NamedTempFile::new_in(parent).map_err(|source| OutputError::TempCreateFailed {
+                directory: parent.to_path_buf(),
+                source,
+            })?;
+        let temporary_path = temporary.path().to_path_buf();
+        let requested_path = target.requested_path.clone();
+        let resolved_path = target.resolved_path.clone();
+        let exclusions = ScanExclusions::new(target, &temporary_path).map_err(|source| {
+            OutputError::InvalidOutputPath {
+                path: requested_path.clone(),
+                reason: format!("failed to prepare output scan exclusions: {source}"),
+            }
         })?;
 
-    writer.flush().map_err(|e| OutputError::WriteFailed {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-
-    Ok(())
+        Ok(PreparedAtomicFile {
+            sink: Box::new(AtomicFile::new(
+                BufWriter::new(temporary),
+                requested_path,
+                resolved_path,
+                temporary_path,
+            )),
+            exclusions,
+        })
+    }
 }
 
-/// Prints a file output notice to stdout.
-///
-/// Displays the path where output was written, unless silent mode is enabled.
-///
-/// # Arguments
-///
-/// * `path` - The output file path to display.
-/// * `config` - Configuration containing the silent mode flag.
-///
-/// # Returns
-///
-/// `Ok(())` on success or if silent mode is enabled.
-///
-/// # Errors
-///
-/// Returns `OutputError::StdoutFailed` if writing to stdout fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::Path;
-/// use treepp::config::Config;
-/// use treepp::output::print_file_notice;
-///
-/// let config = Config::default();
-/// print_file_notice(Path::new("tree.json"), &config).unwrap();
-/// ```
-pub fn print_file_notice(path: &Path, config: &Config) -> Result<(), OutputError> {
-    if config.output.silent {
-        return Ok(());
+trait AtomicFileWriter: Write + Sized {
+    type Temporary: AtomicTempFile;
+
+    fn into_temporary(self) -> Result<Self::Temporary, WriterUnwrapError<Self>>;
+}
+
+struct WriterUnwrapError<W> {
+    source: io::Error,
+    writer: W,
+}
+
+trait AtomicTempFile: Sized {
+    fn sync_all(&self) -> io::Result<()>;
+    fn persist(self, final_path: &Path) -> Result<(), AtomicPersistError<Self>>;
+}
+
+struct AtomicPersistError<T> {
+    source: io::Error,
+    temporary: T,
+}
+
+impl AtomicFileWriter for BufWriter<NamedTempFile> {
+    type Temporary = NamedTempFile;
+
+    fn into_temporary(self) -> Result<Self::Temporary, WriterUnwrapError<Self>> {
+        self.into_inner().map_err(|error| {
+            let (source, writer) = error.into_parts();
+            WriterUnwrapError { source, writer }
+        })
+    }
+}
+
+impl AtomicTempFile for NamedTempFile {
+    fn sync_all(&self) -> io::Result<()> {
+        self.as_file().sync_all()
     }
 
-    let notice = format!("\noutput: {}\n", path.display());
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    handle.write_all(notice.as_bytes())?;
-    handle.flush()?;
-    Ok(())
+    fn persist(self, final_path: &Path) -> Result<(), AtomicPersistError<Self>> {
+        NamedTempFile::persist(self, final_path)
+            .map(drop)
+            .map_err(|error| AtomicPersistError {
+                source: error.error,
+                temporary: error.file,
+            })
+    }
 }
 
-// ============================================================================
-// Unified Output Interface
-// ============================================================================
+struct AtomicFile<W> {
+    writer: Option<W>,
+    requested_path: PathBuf,
+    resolved_path: PathBuf,
+    temporary_path: PathBuf,
+}
 
-/// Executes the complete output workflow.
-///
-/// Performs the full output process based on configuration:
-/// 1. Selects rendered text or serializes structure based on format
-/// 2. Outputs to stdout (unless silent)
-/// 3. Writes to file (if output path is configured)
-/// 4. Prints file notice (if file was written and not silent)
-///
-/// # Arguments
-///
-/// * `render_result` - The render result (used for TXT format).
-/// * `tree` - The tree node (used for structured formats).
-/// * `config` - The complete configuration.
-///
-/// # Returns
-///
-/// `Ok(())` on success.
-///
-/// # Errors
-///
-/// Returns `OutputError` if serialization, file writing, or stdout fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::PathBuf;
-/// use treepp::config::Config;
-/// use treepp::scan::scan;
-/// use treepp::render::render;
-/// use treepp::output::execute_output;
-///
-/// let config = Config::with_root(PathBuf::from(".")).validate().unwrap();
-/// let stats = scan(&config).expect("Scan failed");
-/// let result = render(&stats, &config);
-/// execute_output(&result, &stats.tree, &config).expect("Output failed");
-/// ```
-pub fn execute_output(
-    render_result: &RenderResult,
-    tree: &TreeNode,
-    config: &Config,
-) -> Result<(), OutputError> {
-    let content = match config.output.format {
-        OutputFormat::Txt => render_result.content.clone(),
-        OutputFormat::Json => serialize_json(tree, config)?,
-        OutputFormat::Yaml => serialize_yaml(tree, config)?,
-        OutputFormat::Toml => serialize_toml(tree, config)?,
-    };
+impl<W> AtomicFile<W> {
+    fn new(
+        writer: W,
+        requested_path: PathBuf,
+        resolved_path: PathBuf,
+        temporary_path: PathBuf,
+    ) -> Self {
+        Self {
+            writer: Some(writer),
+            requested_path,
+            resolved_path,
+            temporary_path,
+        }
+    }
+}
 
-    write_stdout(&content, config)?;
+impl AtomicFileFactory for NamedTempFileFactory {
+    fn prepare(&self, requested: &Path) -> Result<PreparedAtomicFile, OutputError> {
+        let target = path_identity::resolve_output_target(requested)?;
+        Self::prepare_resolved_target(target)
+    }
+}
 
-    if let Some(ref output_path) = config.output.output_path {
-        write_file(&content, output_path)?;
-        print_file_notice(output_path, config)?;
+impl<W: Write> Write for AtomicFile<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.writer
+            .as_mut()
+            .expect("atomic file writer is present until commit")
+            .write(bytes)
     }
 
-    Ok(())
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer
+            .as_mut()
+            .expect("atomic file writer is present until commit")
+            .flush()
+    }
 }
 
-/// Writes output to a file only, skipping stdout.
-///
-/// Used when stdout output should be explicitly bypassed.
-///
-/// # Arguments
-///
-/// * `render_result` - The render result (used for TXT format).
-/// * `tree` - The tree node (used for structured formats).
-/// * `config` - The complete configuration.
-/// * `path` - The output file path.
-///
-/// # Returns
-///
-/// `Ok(())` on success.
-///
-/// # Errors
-///
-/// Returns `OutputError` if serialization or file writing fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::PathBuf;
-/// use treepp::config::Config;
-/// use treepp::scan::scan;
-/// use treepp::render::render;
-/// use treepp::output::write_to_file_only;
-///
-/// let config = Config::with_root(PathBuf::from(".")).validate().unwrap();
-/// let stats = scan(&config).expect("Scan failed");
-/// let result = render(&stats, &config);
-/// write_to_file_only(&result, &stats.tree, &config, &PathBuf::from("tree.txt")).unwrap();
-/// ```
-pub fn write_to_file_only(
-    render_result: &RenderResult,
-    tree: &TreeNode,
-    config: &Config,
-    path: &Path,
-) -> Result<(), OutputError> {
-    let content = match config.output.format {
-        OutputFormat::Txt => render_result.content.clone(),
-        OutputFormat::Json => serialize_json(tree, config)?,
-        OutputFormat::Yaml => serialize_yaml(tree, config)?,
-        OutputFormat::Toml => serialize_toml(tree, config)?,
-    };
+impl<W: AtomicFileWriter + 'static> AtomicFileSink for AtomicFile<W> {
+    fn temp_path(&self) -> &Path {
+        &self.temporary_path
+    }
 
-    write_file(&content, path)
+    fn final_path(&self) -> &Path {
+        &self.requested_path
+    }
+
+    fn commit(mut self: Box<Self>) -> Result<PathBuf, OutputError> {
+        let final_path = self.resolved_path.clone();
+        let requested_path = self.requested_path.clone();
+        let mut writer = self
+            .writer
+            .take()
+            .expect("atomic file writer is present until commit");
+
+        writer.flush().map_err(|source| OutputError::FlushFailed {
+            path: requested_path.clone(),
+            source,
+        })?;
+        let temporary = match writer.into_temporary() {
+            Ok(temporary) => temporary,
+            Err(error) => {
+                drop(error.writer);
+                return Err(OutputError::WriterUnwrapFailed {
+                    path: requested_path,
+                    source: error.source,
+                });
+            }
+        };
+        temporary
+            .sync_all()
+            .map_err(|source| OutputError::SyncFailed {
+                path: requested_path.clone(),
+                source,
+            })?;
+        if let Err(error) = temporary.persist(&final_path) {
+            drop(error.temporary);
+            return Err(OutputError::PersistFailed {
+                temporary_path: self.temporary_path.clone(),
+                final_path,
+                source: error.source,
+            });
+        }
+
+        Ok(final_path)
+    }
+}
+
+/// Buffering strategy for standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferMode {
+    /// Flush complete lines promptly for an interactive terminal.
+    Line,
+    /// Buffer blocks for redirected output throughput.
+    Block,
+}
+
+/// Concrete output targets selected from a validated configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputPlan {
+    /// Whether rendered bytes are written to stdout.
+    pub write_stdout: bool,
+    /// Optional atomic file destination.
+    pub file_path: Option<PathBuf>,
+    /// Buffering strategy used when stdout is enabled.
+    pub stdout_buffer: BufferMode,
+}
+
+impl Default for OutputPlan {
+    fn default() -> Self {
+        Self {
+            write_stdout: true,
+            file_path: None,
+            stdout_buffer: BufferMode::Block,
+        }
+    }
+}
+
+impl OutputPlan {
+    fn from_config(config: &Config, stdout_is_terminal: bool) -> Self {
+        Self {
+            write_stdout: !config.output.silent,
+            file_path: config.output.output_path.clone(),
+            stdout_buffer: if stdout_is_terminal {
+                BufferMode::Line
+            } else {
+                BufferMode::Block
+            },
+        }
+    }
+}
+
+/// Result of flushing enabled outputs and committing the file transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishOutcome {
+    /// Final streaming control state.
+    pub control: crate::scan::StreamControl,
+    /// Resolved file path replaced by a successful commit.
+    pub committed_path: Option<PathBuf>,
+}
+
+struct AbortableWriter<W> {
+    writer: Option<W>,
+}
+
+impl<W> AbortableWriter<W> {
+    fn new(writer: W) -> Self {
+        Self {
+            writer: Some(writer),
+        }
+    }
+
+    fn abort(&mut self) {
+        self.writer.take();
+    }
+}
+
+impl<W: Write> Write for AbortableWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.writer.as_mut() {
+            Some(writer) => writer.write(bytes),
+            None => Ok(bytes.len()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.writer.as_mut() {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+enum BufferedStdout<W: Write> {
+    Line(LineWriter<AbortableWriter<W>>),
+    Block(BufWriter<AbortableWriter<W>>),
+}
+
+impl<W: Write> BufferedStdout<W> {
+    fn new(writer: W, mode: BufferMode) -> Self {
+        let writer = AbortableWriter::new(writer);
+        match mode {
+            BufferMode::Line => Self::Line(LineWriter::new(writer)),
+            BufferMode::Block => Self::Block(BufWriter::new(writer)),
+        }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Line(writer) => writer.write_all(bytes),
+            Self::Block(writer) => writer.write_all(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Line(writer) => writer.flush(),
+            Self::Block(writer) => writer.flush(),
+        }
+    }
+
+    fn abort(&mut self) {
+        match self {
+            Self::Line(writer) => writer.get_mut().abort(),
+            Self::Block(writer) => writer.get_mut().abort(),
+        }
+    }
+}
+
+struct OutputState<W: Write> {
+    stdout: Option<BufferedStdout<W>>,
+    file: Option<Box<dyn AtomicFileSink>>,
+    control: crate::scan::StreamControl,
+}
+
+impl<W: Write> OutputState<W> {
+    fn abort_stdout(&mut self) {
+        if let Some(mut stdout) = self.stdout.take() {
+            stdout.abort();
+        }
+    }
+
+    fn abort_file(&mut self) {
+        self.file.take();
+    }
+
+    fn write_chunk(&mut self, bytes: &[u8]) -> Result<crate::scan::StreamControl, OutputError> {
+        use crate::scan::StreamControl;
+
+        if self.control == StreamControl::StopSuccess {
+            return Ok(StreamControl::StopSuccess);
+        }
+
+        if let Some(file) = self.file.as_mut() {
+            let path = file.final_path().to_path_buf();
+            if let Err(source) = file.write_all(bytes) {
+                self.abort_file();
+                self.abort_stdout();
+                return Err(OutputError::WriteFailed { path, source });
+            }
+        }
+
+        let stdout_result = match self.stdout.as_mut() {
+            Some(stdout) => stdout.write_all(bytes),
+            None => return Ok(StreamControl::Continue),
+        };
+        if let Err(source) = stdout_result {
+            let broken_pipe = source.kind() == io::ErrorKind::BrokenPipe;
+            self.abort_stdout();
+            if broken_pipe {
+                if self.file.is_some() {
+                    return Ok(StreamControl::Continue);
+                }
+                self.control = StreamControl::StopSuccess;
+                return Ok(StreamControl::StopSuccess);
+            }
+
+            self.abort_file();
+            return Err(OutputError::StdoutFailed { source });
+        }
+
+        Ok(StreamControl::Continue)
+    }
+}
+
+/// Transactional owner of stdout, an optional atomic file, and scan exclusions.
+pub struct OutputSession<W: Write> {
+    state: OutputState<W>,
+    exclusions: ScanExclusions,
+}
+
+/// Restricted writer borrowed alongside immutable scan exclusions.
+pub struct OutputWriter<'a, W: Write> {
+    state: &'a mut OutputState<W>,
+}
+
+impl<W: Write> OutputSession<W> {
+    /// Prepares every selected output before scanning starts.
+    ///
+    /// `stdout_is_terminal` selects line buffering for terminals and block
+    /// buffering for redirected output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an output error if the file transaction cannot be prepared.
+    pub fn prepare(
+        config: &Config,
+        stdout: W,
+        stdout_is_terminal: bool,
+    ) -> Result<Self, OutputError> {
+        Self::prepare_with_factory(config, stdout, stdout_is_terminal, &NamedTempFileFactory)
+    }
+
+    fn prepare_with_factory(
+        config: &Config,
+        stdout: W,
+        stdout_is_terminal: bool,
+        factory: &dyn AtomicFileFactory,
+    ) -> Result<Self, OutputError> {
+        let plan = OutputPlan::from_config(config, stdout_is_terminal);
+        let stdout = plan
+            .write_stdout
+            .then(|| BufferedStdout::new(stdout, plan.stdout_buffer));
+        let (file, exclusions) = match plan.file_path {
+            Some(path) => {
+                let prepared = factory.prepare(&path)?;
+                (Some(prepared.sink), prepared.exclusions)
+            }
+            None => (None, ScanExclusions::empty()),
+        };
+
+        Ok(Self {
+            state: OutputState {
+                stdout,
+                file,
+                control: crate::scan::StreamControl::Continue,
+            },
+            exclusions,
+        })
+    }
+
+    /// Borrows the exact paths that the scanner must omit.
+    #[must_use]
+    pub fn scan_exclusions(&self) -> &ScanExclusions {
+        &self.exclusions
+    }
+
+    /// Splits the session into disjoint scanner and output borrows.
+    pub fn split_for_scan(&mut self) -> (&ScanExclusions, OutputWriter<'_, W>) {
+        let Self { state, exclusions } = self;
+        (exclusions, OutputWriter { state })
+    }
+
+    /// Writes one ordered rendered chunk to every active target.
+    ///
+    /// # Errors
+    ///
+    /// Returns an output error for any file error or non-Broken-Pipe stdout
+    /// error.
+    pub fn write_chunk(&mut self, bytes: &[u8]) -> Result<crate::scan::StreamControl, OutputError> {
+        self.state.write_chunk(bytes)
+    }
+
+    /// Flushes stdout and atomically commits the complete file, if any.
+    ///
+    /// Scan exclusions are destroyed before the file replacement so their
+    /// exact filesystem handles cannot block replacement on Windows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an output error if stdout flushing or file commit fails.
+    pub fn finish(self) -> Result<FinishOutcome, OutputError> {
+        use crate::scan::StreamControl;
+
+        let Self {
+            mut state,
+            exclusions,
+        } = self;
+
+        if state.control != StreamControl::StopSuccess {
+            let stdout_result = state.stdout.as_mut().map(BufferedStdout::flush);
+            if let Some(Err(source)) = stdout_result {
+                let broken_pipe = source.kind() == io::ErrorKind::BrokenPipe;
+                state.abort_stdout();
+                if broken_pipe {
+                    if state.file.is_none() {
+                        state.control = StreamControl::StopSuccess;
+                    }
+                } else {
+                    state.abort_file();
+                    drop(exclusions);
+                    return Err(OutputError::StdoutFailed { source });
+                }
+            }
+        }
+
+        drop(state.stdout.take());
+        drop(exclusions);
+        let committed_path = match state.file.take() {
+            Some(file) => Some(file.commit()?),
+            None => None,
+        };
+
+        Ok(FinishOutcome {
+            control: state.control,
+            committed_path,
+        })
+    }
+}
+
+impl<W: Write> OutputWriter<'_, W> {
+    /// Writes one ordered rendered chunk to every active target.
+    ///
+    /// # Errors
+    ///
+    /// Returns an output error for any file error or non-Broken-Pipe stdout
+    /// error.
+    pub fn write_chunk(&mut self, bytes: &[u8]) -> Result<crate::scan::StreamControl, OutputError> {
+        self.state.write_chunk(bytes)
+    }
 }
 
 // ============================================================================
@@ -931,15 +629,13 @@ pub fn validate_output_path(path: &Path) -> Result<(), OutputError> {
         });
     }
 
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && parent.exists()
-        && !parent.is_dir()
-    {
-        return Err(OutputError::InvalidOutputPath {
-            path: path.to_path_buf(),
-            reason: "Parent path is not a directory.".to_string(),
-        });
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && parent.exists() && !parent.is_dir() {
+            return Err(OutputError::InvalidOutputPath {
+                path: path.to_path_buf(),
+                reason: "Parent path is not a directory.".to_string(),
+            });
+        }
     }
 
     Ok(())
@@ -952,334 +648,658 @@ pub fn validate_output_path(path: &Path) -> Result<(), OutputError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::EntryMetadata;
+    use crate::scan::StreamControl;
+    use std::cell::RefCell;
     use std::path::PathBuf;
-    use std::time::SystemTime;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use tempfile::tempdir;
 
-    fn create_test_tree() -> TreeNode {
-        let mut root = TreeNode::new(
-            PathBuf::from("test_root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-
-        root.children.push(TreeNode::new(
-            PathBuf::from("test_root/file1.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 1024,
-                ..Default::default()
-            },
-        ));
-
-        let mut subdir = TreeNode::new(
-            PathBuf::from("test_root/subdir"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-        subdir.children.push(TreeNode::new(
-            PathBuf::from("test_root/subdir/file2.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 2048,
-                ..Default::default()
-            },
-        ));
-        root.children.push(subdir);
-
-        root
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    enum StdoutOperation {
+        Write(Vec<u8>),
+        Flush,
     }
 
-    fn create_empty_tree() -> TreeNode {
-        TreeNode::new(
-            PathBuf::from("empty_root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        )
+    #[derive(Clone, Copy)]
+    enum StdoutFailure {
+        Write(io::ErrorKind),
+        Flush(io::ErrorKind),
     }
 
-    fn create_deep_tree() -> TreeNode {
-        let mut root = TreeNode::new(
-            PathBuf::from("deep"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-
-        let mut level1 = TreeNode::new(
-            PathBuf::from("deep/level1"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-
-        let mut level2 = TreeNode::new(
-            PathBuf::from("deep/level1/level2"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-
-        level2.children.push(TreeNode::new(
-            PathBuf::from("deep/level1/level2/deep_file.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 512,
-                ..Default::default()
-            },
-        ));
-
-        level1.children.push(level2);
-        root.children.push(level1);
-
-        root
+    #[derive(Default)]
+    struct StdoutRecording {
+        bytes: Vec<u8>,
+        operations: Vec<StdoutOperation>,
     }
 
-    // ========================================================================
-    // Schema Structure Tests
-    // ========================================================================
+    struct ScriptedStdout {
+        recording: Arc<Mutex<StdoutRecording>>,
+        failure: Option<StdoutFailure>,
+        max_write: usize,
+    }
 
-    #[test]
-    fn should_serialize_json_with_schema_version() {
-        let tree = create_test_tree();
+    impl ScriptedStdout {
+        fn new(failure: Option<StdoutFailure>, max_write: usize) -> Self {
+            Self {
+                recording: Arc::new(Mutex::new(StdoutRecording::default())),
+                failure,
+                max_write,
+            }
+        }
+
+        fn recording(&self) -> Arc<Mutex<StdoutRecording>> {
+            Arc::clone(&self.recording)
+        }
+    }
+
+    impl Write for ScriptedStdout {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut recording = self.recording.lock().unwrap();
+            recording
+                .operations
+                .push(StdoutOperation::Write(bytes.to_vec()));
+            if let Some(StdoutFailure::Write(kind)) = self.failure {
+                return Err(io::Error::new(kind, "scripted stdout write failure"));
+            }
+
+            let amount = bytes.len().min(self.max_write);
+            recording.bytes.extend_from_slice(&bytes[..amount]);
+            Ok(amount)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            let mut recording = self.recording.lock().unwrap();
+            recording.operations.push(StdoutOperation::Flush);
+            if let Some(StdoutFailure::Flush(kind)) = self.failure {
+                return Err(io::Error::new(kind, "scripted stdout flush failure"));
+            }
+            Ok(())
+        }
+    }
+
+    fn file_output_config(path: &Path, silent: bool) -> Config {
         let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"schema\": \"treepp.pretty.v1\""));
+        config.output.output_path = Some(path.to_path_buf());
+        config.output.output_path_explicit = true;
+        config.output.silent = silent;
+        config
     }
 
     #[test]
-    fn should_serialize_json_with_root_structure() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"root\""));
-        assert!(json.contains("\"type\": \"dir\""));
-        assert!(json.contains("\"files\""));
-        assert!(json.contains("\"dirs\""));
-    }
-
-    #[test]
-    fn should_serialize_json_with_files_array() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"file1.txt\""));
-        assert!(json.contains("\"file2.txt\""));
-    }
-
-    #[test]
-    fn should_serialize_json_with_nested_dirs() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"subdir\""));
-    }
-
-    #[test]
-    fn should_serialize_json_for_empty_tree() {
-        let tree = create_empty_tree();
+    fn stdout_only_broken_pipe_stops_successfully() {
         let config = Config::default();
-
-        let json = serialize_json(&tree, &config).expect("空树JSON序列化应成功");
-
-        assert!(json.contains("treepp.pretty.v1"));
-        assert!(json.contains("\"dirs\": {}"));
-    }
-
-    #[test]
-    fn should_serialize_json_for_deep_tree() {
-        let tree = create_deep_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("深层树JSON序列化应成功");
-
-        assert!(json.contains("level1"));
-        assert!(json.contains("level2"));
-        assert!(json.contains("deep_file.txt"));
-    }
-
-    #[test]
-    fn should_serialize_json_with_file_size_when_enabled() {
-        let tree = create_test_tree();
-        let mut config = Config {
-            batch_mode: true,
-            ..Default::default()
-        };
-        config.scan.show_files = true;
-        config.render.show_size = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"size\""));
-        assert!(json.contains("1024"));
-    }
-
-    #[test]
-    fn should_serialize_json_with_disk_usage_when_enabled() {
-        let mut tree = create_test_tree();
-        tree.compute_disk_usage();
-
-        let mut config = Config {
-            batch_mode: true,
-            ..Default::default()
-        };
-        config.scan.show_files = true;
-        config.render.show_disk_usage = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"disk_usage\""));
-    }
-
-    #[test]
-    fn should_serialize_json_with_modified_date_when_enabled() {
-        let mut tree = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
+        let stdout = ScriptedStdout::new(
+            Some(StdoutFailure::Write(io::ErrorKind::BrokenPipe)),
+            usize::MAX,
         );
-        tree.children.push(TreeNode::new(
-            PathBuf::from("root/file.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 100,
-                modified: Some(SystemTime::now()),
-                ..Default::default()
-            },
-        ));
+        let recording = stdout.recording();
+        let mut session = OutputSession::prepare(&config, stdout, true).unwrap();
 
-        let mut config = Config::default();
-        config.scan.show_files = true;
-        config.render.show_date = true;
+        let control = session.write_chunk(b"first line\n").unwrap();
 
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-
-        assert!(json.contains("\"modified\""));
-    }
-
-    // ========================================================================
-    // YAML Serialization Tests
-    // ========================================================================
-
-    #[test]
-    fn should_serialize_yaml_with_schema_version() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let yaml = serialize_yaml(&tree, &config).expect("YAML序列化应成功");
-
-        assert!(yaml.contains("schema: treepp.pretty.v1"));
+        assert_eq!(control, StreamControl::StopSuccess);
+        assert_eq!(
+            session.finish().unwrap().control,
+            StreamControl::StopSuccess
+        );
+        let recording = recording.lock().unwrap();
+        assert!(recording.bytes.is_empty());
+        assert_eq!(
+            recording.operations,
+            vec![StdoutOperation::Write(b"first line\n".to_vec())]
+        );
     }
 
     #[test]
-    fn should_serialize_yaml_with_root_structure() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
+    fn broken_stdout_does_not_stop_the_file_sink() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        let config = file_output_config(&destination, false);
+        let stdout = ScriptedStdout::new(
+            Some(StdoutFailure::Write(io::ErrorKind::BrokenPipe)),
+            usize::MAX,
+        );
+        let recording = stdout.recording();
+        let mut session = OutputSession::prepare(&config, stdout, true).unwrap();
 
-        let yaml = serialize_yaml(&tree, &config).expect("YAML序列化应成功");
+        assert_eq!(
+            session.write_chunk(b"first line\n").unwrap(),
+            StreamControl::Continue
+        );
+        assert_eq!(
+            session.write_chunk(b"second line\n").unwrap(),
+            StreamControl::Continue
+        );
+        let outcome = session.finish().unwrap();
 
-        assert!(yaml.contains("root:"));
-        assert!(yaml.contains("type: dir"));
-        assert!(yaml.contains("files:"));
-        assert!(yaml.contains("dirs:"));
+        assert_eq!(outcome.control, StreamControl::Continue);
+        assert_eq!(
+            outcome.committed_path,
+            Some(std::path::absolute(&destination).unwrap())
+        );
+        assert_eq!(
+            fs::read(&destination).unwrap(),
+            b"first line\nsecond line\n"
+        );
+        let recording = recording.lock().unwrap();
+        assert!(recording.bytes.is_empty());
+        assert_eq!(
+            recording.operations,
+            vec![StdoutOperation::Write(b"first line\n".to_vec())]
+        );
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     #[test]
-    fn should_serialize_yaml_with_files_list() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
+    fn file_failure_is_output_error_even_when_stdout_succeeds() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        fs::write(&destination, b"old report").unwrap();
+        let config = file_output_config(&destination, false);
+        let stdout = ScriptedStdout::new(None, usize::MAX);
+        let stdout_recording = stdout.recording();
+        let factory = ScriptedAtomicFileFactory::new(Some(ScriptedFailure::Write), 3);
+        let mut session =
+            OutputSession::prepare_with_factory(&config, stdout, true, &factory).unwrap();
 
-        let yaml = serialize_yaml(&tree, &config).expect("YAML序列化应成功");
+        let error = session.write_chunk(b"new report\n").unwrap_err();
 
-        assert!(yaml.contains("file1.txt"));
-        assert!(yaml.contains("file2.txt"));
+        match error {
+            OutputError::WriteFailed { path, .. } => {
+                assert_eq!(path, std::path::absolute(&destination).unwrap())
+            }
+            other => panic!("expected WriteFailed, got {other:?}"),
+        }
+        assert!(stdout_recording.lock().unwrap().operations.is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"old report");
+        let temporary_path = factory.recording.borrow().temporary_path.clone().unwrap();
+        assert!(!temporary_path.exists());
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     #[test]
-    fn should_serialize_yaml_for_empty_tree() {
-        let tree = create_empty_tree();
-        let config = Config::default();
+    fn failed_session_preserves_the_old_destination() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        fs::write(&destination, b"old report").unwrap();
+        let config = file_output_config(&destination, false);
+        let stdout =
+            ScriptedStdout::new(Some(StdoutFailure::Write(io::ErrorKind::Other)), usize::MAX);
+        let recording = stdout.recording();
+        let mut session = OutputSession::prepare(&config, stdout, true).unwrap();
+        assert_eq!(directory_artifacts(root.path()).len(), 2);
 
-        let yaml = serialize_yaml(&tree, &config).expect("空树YAML序列化应成功");
+        let error = session.write_chunk(b"new report\n").unwrap_err();
 
-        assert!(yaml.contains("treepp.pretty.v1"));
-        assert!(yaml.contains("dirs: {}"));
-    }
-
-    // ========================================================================
-    // TOML Serialization Tests
-    // ========================================================================
-
-    #[test]
-    fn should_serialize_toml_with_schema_version() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let toml = serialize_toml(&tree, &config).expect("TOML序列化应成功");
-
-        assert!(toml.contains("schema = \"treepp.pretty.v1\""));
+        assert!(matches!(error, OutputError::StdoutFailed { .. }));
+        assert_eq!(fs::read(&destination).unwrap(), b"old report");
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
+        assert_eq!(
+            recording.lock().unwrap().operations,
+            vec![StdoutOperation::Write(b"new report\n".to_vec())]
+        );
     }
 
     #[test]
-    fn should_serialize_toml_with_root_section() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
+    fn successful_session_replaces_the_destination_and_cleans_temp() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("nested").join("report.txt");
+        let config = file_output_config(&destination, false);
+        let stdout = ScriptedStdout::new(None, 2);
+        let recording = stdout.recording();
+        let mut session = OutputSession::prepare(&config, stdout, true).unwrap();
 
-        let toml = serialize_toml(&tree, &config).expect("TOML序列化应成功");
+        assert_eq!(
+            session.write_chunk(b"abc").unwrap(),
+            StreamControl::Continue
+        );
+        assert_eq!(
+            session.write_chunk(b"def\n").unwrap(),
+            StreamControl::Continue
+        );
+        let outcome = session.finish().unwrap();
 
-        assert!(toml.contains("[root]"));
-        assert!(toml.contains("type = \"dir\""));
+        assert_eq!(outcome.control, StreamControl::Continue);
+        assert_eq!(
+            outcome.committed_path,
+            Some(std::path::absolute(&destination).unwrap())
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"abcdef\n");
+        assert_eq!(recording.lock().unwrap().bytes, b"abcdef\n");
+        assert_eq!(
+            directory_artifacts(destination.parent().unwrap()),
+            vec!["report.txt"]
+        );
     }
 
     #[test]
-    fn should_serialize_toml_with_files_array() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
+    fn session_excludes_requested_resolved_and_temporary_files() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ScanExclusions>();
 
-        let toml = serialize_toml(&tree, &config).expect("TOML序列化应成功");
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        fs::write(&destination, b"old report").unwrap();
+        let config = file_output_config(&destination, true);
+        let mut session = OutputSession::prepare(&config, io::sink(), false).unwrap();
+        let artifacts = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        let temporary = artifacts
+            .iter()
+            .find(|path| path.as_path() != destination)
+            .unwrap()
+            .clone();
 
-        assert!(toml.contains("files = ["));
-        assert!(toml.contains("\"file1.txt\""));
+        assert!(
+            session
+                .scan_exclusions()
+                .contains(root.path(), &destination)
+                .unwrap()
+        );
+        assert!(
+            session
+                .scan_exclusions()
+                .contains(root.path(), &temporary)
+                .unwrap()
+        );
+        assert!(
+            !session
+                .scan_exclusions()
+                .contains(root.path(), &root.path().join("report.txt.user"))
+                .unwrap()
+        );
+
+        {
+            let (exclusions, mut writer) = session.split_for_scan();
+            assert!(exclusions.contains(root.path(), &destination).unwrap());
+            assert_eq!(
+                writer.write_chunk(b"complete report").unwrap(),
+                StreamControl::Continue
+            );
+        }
+        let outcome = session.finish().unwrap();
+
+        assert_eq!(outcome.control, StreamControl::Continue);
+        assert_eq!(
+            outcome.committed_path,
+            Some(std::path::absolute(&destination).unwrap())
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"complete report");
+        assert!(!temporary.exists());
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     #[test]
-    fn should_serialize_toml_with_nested_dirs() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
+    fn session_exclusions_distinguish_requested_symlink_and_resolved_target() {
+        let root = tempdir().unwrap();
+        let requested_parent = root.path().join("requested");
+        let resolved_parent = root.path().join("resolved");
+        fs::create_dir(&requested_parent).unwrap();
+        fs::create_dir(&resolved_parent).unwrap();
+        let requested = requested_parent.join("output.txt");
+        let resolved = resolved_parent.join("real.txt");
+        fs::write(&resolved, b"old report").unwrap();
+        if !create_output_symlink_or_skip(&resolved, &requested) {
+            return;
+        }
+        let config = file_output_config(&requested, true);
+        let mut session = OutputSession::prepare(&config, io::sink(), false).unwrap();
+        let temporary = fs::read_dir(&resolved_parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path != &resolved)
+            .unwrap();
 
-        let toml = serialize_toml(&tree, &config).expect("TOML序列化应成功");
+        assert!(
+            session
+                .scan_exclusions()
+                .contains(&requested_parent, &requested)
+                .unwrap()
+        );
+        assert!(
+            session
+                .scan_exclusions()
+                .contains(&resolved_parent, &resolved)
+                .unwrap()
+        );
+        assert!(
+            session
+                .scan_exclusions()
+                .contains(&resolved_parent, &temporary)
+                .unwrap()
+        );
 
-        assert!(toml.contains("[root.dirs.subdir]"));
+        session.write_chunk(b"new report").unwrap();
+        let outcome = session.finish().unwrap();
+
+        assert_eq!(outcome.control, StreamControl::Continue);
+        assert_eq!(
+            outcome.committed_path,
+            Some(fs::canonicalize(&resolved).unwrap())
+        );
+        assert!(
+            fs::symlink_metadata(&requested)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&resolved).unwrap(), b"new report");
+        assert_eq!(fs::read(&requested).unwrap(), b"new report");
+        assert!(!temporary.exists());
+        assert_eq!(directory_artifacts(&requested_parent), vec!["output.txt"]);
+        assert_eq!(directory_artifacts(&resolved_parent), vec!["real.txt"]);
     }
 
     #[test]
-    fn should_serialize_toml_for_empty_tree() {
-        let tree = create_empty_tree();
-        let config = Config::default();
+    fn output_symlink_resolution_is_one_snapshot_during_retarget_race() {
+        use std::cell::Cell;
 
-        let result = serialize_toml(&tree, &config);
+        let root = tempdir().unwrap();
+        let requested_parent = root.path().join("requested");
+        let resolved_parent = root.path().join("resolved");
+        fs::create_dir(&requested_parent).unwrap();
+        fs::create_dir(&resolved_parent).unwrap();
+        let requested = requested_parent.join("output.txt");
+        let first_target = resolved_parent.join("first.txt");
+        let second_target = resolved_parent.join("second.txt");
+        fs::write(&first_target, b"first old").unwrap();
+        fs::write(&second_target, b"second old").unwrap();
+        if !create_output_symlink_or_skip(&first_target, &requested) {
+            return;
+        }
+        let follow_count = Cell::new(0);
 
-        assert!(result.is_ok());
-        let toml = result.unwrap();
-        assert!(toml.contains("treepp.pretty.v1"));
+        let target = path_identity::resolve_output_target_with_canonicalizer(&requested, |path| {
+            follow_count.set(follow_count.get() + 1);
+            let snapshot = fs::canonicalize(path)?;
+            fs::remove_file(&requested)?;
+            std::os::windows::fs::symlink_file(&second_target, &requested)?;
+            Ok(snapshot)
+        })
+        .unwrap();
+
+        assert_eq!(follow_count.get(), 1);
+        assert_eq!(
+            target.resolved_path,
+            fs::canonicalize(&first_target).unwrap()
+        );
+        assert!(target.requested_identity.matches(&requested).unwrap());
+        assert!(target.requested_identity.matches(&first_target).unwrap());
+        assert!(!target.requested_identity.matches(&second_target).unwrap());
+        assert!(target.resolved_identity.matches(&first_target).unwrap());
+        assert!(!target.resolved_identity.matches(&second_target).unwrap());
+
+        let PreparedAtomicFile {
+            mut sink,
+            exclusions,
+        } = NamedTempFileFactory::prepare_resolved_target(target).unwrap();
+        let temporary = sink.temp_path().to_path_buf();
+        assert!(exclusions.contains(&requested_parent, &requested).unwrap());
+        assert!(
+            exclusions
+                .contains(&resolved_parent, &first_target)
+                .unwrap()
+        );
+        assert!(
+            !exclusions
+                .contains(&resolved_parent, &second_target)
+                .unwrap()
+        );
+        assert!(exclusions.contains(&resolved_parent, &temporary).unwrap());
+
+        sink.write_all(b"complete first").unwrap();
+        drop(exclusions);
+        let committed = sink.commit().unwrap();
+
+        assert_eq!(committed, fs::canonicalize(&first_target).unwrap());
+        assert_eq!(fs::read(&first_target).unwrap(), b"complete first");
+        assert_eq!(fs::read(&second_target).unwrap(), b"second old");
+        assert_eq!(fs::read(&requested).unwrap(), b"second old");
+        assert!(
+            fs::symlink_metadata(&requested)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!temporary.exists());
+        assert_eq!(directory_artifacts(&requested_parent), vec!["output.txt"]);
+        assert_eq!(
+            directory_artifacts(&resolved_parent),
+            vec!["first.txt", "second.txt"]
+        );
+    }
+
+    #[test]
+    fn tty_is_line_buffered_and_redirected_stdout_is_block_buffered() {
+        let tty_stdout = ScriptedStdout::new(None, usize::MAX);
+        let tty_recording = tty_stdout.recording();
+        let mut tty = OutputSession::prepare(&Config::default(), tty_stdout, true).unwrap();
+        tty.write_chunk(b"ready\n").unwrap();
+        assert_eq!(tty_recording.lock().unwrap().bytes, b"ready\n");
+        tty.finish().unwrap();
+
+        let redirected_stdout = ScriptedStdout::new(None, usize::MAX);
+        let redirected_recording = redirected_stdout.recording();
+        let mut redirected =
+            OutputSession::prepare(&Config::default(), redirected_stdout, false).unwrap();
+        redirected.write_chunk(b"held").unwrap();
+        assert!(redirected_recording.lock().unwrap().bytes.is_empty());
+        redirected.finish().unwrap();
+        assert_eq!(redirected_recording.lock().unwrap().bytes, b"held");
+    }
+
+    #[test]
+    fn final_stdout_broken_pipe_uses_the_same_target_rules() {
+        let stdout = ScriptedStdout::new(
+            Some(StdoutFailure::Flush(io::ErrorKind::BrokenPipe)),
+            usize::MAX,
+        );
+        let recording = stdout.recording();
+        let mut stdout_only = OutputSession::prepare(&Config::default(), stdout, false).unwrap();
+        stdout_only.write_chunk(b"buffered").unwrap();
+        let outcome = stdout_only.finish().unwrap();
+        assert_eq!(outcome.control, StreamControl::StopSuccess);
+        assert_eq!(
+            recording.lock().unwrap().operations,
+            vec![
+                StdoutOperation::Write(b"buffered".to_vec()),
+                StdoutOperation::Flush,
+            ]
+        );
+
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        let config = file_output_config(&destination, false);
+        let stdout = ScriptedStdout::new(
+            Some(StdoutFailure::Flush(io::ErrorKind::BrokenPipe)),
+            usize::MAX,
+        );
+        let mut dual = OutputSession::prepare(&config, stdout, false).unwrap();
+        dual.write_chunk(b"complete").unwrap();
+        let outcome = dual.finish().unwrap();
+        assert_eq!(outcome.control, StreamControl::Continue);
+        assert_eq!(fs::read(&destination).unwrap(), b"complete");
+    }
+
+    #[test]
+    fn output_plan_selects_stdout_file_silent_and_buffering_modes() {
+        assert_eq!(
+            OutputPlan::default(),
+            OutputPlan {
+                write_stdout: true,
+                file_path: None,
+                stdout_buffer: BufferMode::Block,
+            }
+        );
+        assert_eq!(
+            OutputPlan::from_config(&Config::default(), true),
+            OutputPlan {
+                write_stdout: true,
+                file_path: None,
+                stdout_buffer: BufferMode::Line,
+            }
+        );
+
+        let path = PathBuf::from("report.txt");
+        let dual = file_output_config(&path, false);
+        assert_eq!(
+            OutputPlan::from_config(&dual, false),
+            OutputPlan {
+                write_stdout: true,
+                file_path: Some(path.clone()),
+                stdout_buffer: BufferMode::Block,
+            }
+        );
+
+        let file_only = file_output_config(&path, true);
+        assert_eq!(
+            OutputPlan::from_config(&file_only, true),
+            OutputPlan {
+                write_stdout: false,
+                file_path: Some(path),
+                stdout_buffer: BufferMode::Line,
+            }
+        );
+
+        let mut explicit_stdout = Config::default();
+        explicit_stdout.output.output_path_explicit = true;
+        assert_eq!(
+            OutputPlan::from_config(&explicit_stdout, false),
+            OutputPlan {
+                write_stdout: true,
+                file_path: None,
+                stdout_buffer: BufferMode::Block,
+            }
+        );
+    }
+
+    #[test]
+    fn file_only_session_never_touches_disabled_stdout() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        let config = file_output_config(&destination, true);
+        let stdout =
+            ScriptedStdout::new(Some(StdoutFailure::Write(io::ErrorKind::Other)), usize::MAX);
+        let recording = stdout.recording();
+        let mut session = OutputSession::prepare(&config, stdout, true).unwrap();
+
+        session.write_chunk(b"file only").unwrap();
+        session.finish().unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"file only");
+        assert!(recording.lock().unwrap().operations.is_empty());
+    }
+
+    #[test]
+    fn normal_stdout_flush_error_discards_the_uncommitted_file() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        fs::write(&destination, b"old report").unwrap();
+        let config = file_output_config(&destination, false);
+        let stdout =
+            ScriptedStdout::new(Some(StdoutFailure::Flush(io::ErrorKind::Other)), usize::MAX);
+        let recording = stdout.recording();
+        let mut session = OutputSession::prepare(&config, stdout, false).unwrap();
+        session.write_chunk(b"new report").unwrap();
+
+        let error = session.finish().unwrap_err();
+
+        assert!(matches!(error, OutputError::StdoutFailed { .. }));
+        assert_eq!(fs::read(&destination).unwrap(), b"old report");
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
+        assert_eq!(
+            recording.lock().unwrap().operations,
+            vec![
+                StdoutOperation::Write(b"new report".to_vec()),
+                StdoutOperation::Flush,
+            ]
+        );
+    }
+
+    #[test]
+    fn session_commit_faults_preserve_old_destination_and_clean_temp() {
+        for failure in [
+            ScriptedFailure::Flush,
+            ScriptedFailure::UnwrapWriter,
+            ScriptedFailure::SyncAll,
+            ScriptedFailure::Persist,
+        ] {
+            let root = tempdir().unwrap();
+            let destination = root.path().join("report.txt");
+            fs::write(&destination, b"old report").unwrap();
+            let config = file_output_config(&destination, true);
+            let factory = ScriptedAtomicFileFactory::new(Some(failure), 3);
+            let mut session =
+                OutputSession::prepare_with_factory(&config, io::sink(), false, &factory).unwrap();
+            session.write_chunk(b"new report").unwrap();
+
+            let error = session.finish().unwrap_err();
+
+            let temporary_path = factory.recording.borrow().temporary_path.clone().unwrap();
+            assert_scripted_error_stage(error, failure, &destination, &temporary_path);
+            assert_eq!(fs::read(&destination).unwrap(), b"old report");
+            assert!(!temporary_path.exists());
+            assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
+        }
+    }
+
+    #[test]
+    fn file_commit_error_is_not_masked_by_broken_stdout() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        fs::write(&destination, b"old report").unwrap();
+        let config = file_output_config(&destination, false);
+        let stdout = ScriptedStdout::new(
+            Some(StdoutFailure::Flush(io::ErrorKind::BrokenPipe)),
+            usize::MAX,
+        );
+        let recording = stdout.recording();
+        let factory = ScriptedAtomicFileFactory::new(Some(ScriptedFailure::Persist), 3);
+        let mut session =
+            OutputSession::prepare_with_factory(&config, stdout, false, &factory).unwrap();
+
+        assert_eq!(
+            session.write_chunk(b"new report\n").unwrap(),
+            StreamControl::Continue
+        );
+        let error = session.finish().unwrap_err();
+
+        assert!(matches!(error, OutputError::PersistFailed { .. }));
+        assert_eq!(fs::read(&destination).unwrap(), b"old report");
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
+        assert_eq!(
+            recording.lock().unwrap().operations,
+            vec![
+                StdoutOperation::Write(b"new report\n".to_vec()),
+                StdoutOperation::Flush,
+            ]
+        );
+    }
+
+    #[test]
+    fn fanout_preserves_chunk_order_and_handles_partial_writes() {
+        let root = tempdir().unwrap();
+        let destination = root.path().join("report.txt");
+        let config = file_output_config(&destination, false);
+        let stdout = ScriptedStdout::new(None, 2);
+        let stdout_recording = stdout.recording();
+        let factory = ScriptedAtomicFileFactory::new(None, 2);
+        let mut session =
+            OutputSession::prepare_with_factory(&config, stdout, true, &factory).unwrap();
+
+        for chunk in [b"one\n".as_slice(), b"two\n", b"three\n"] {
+            assert_eq!(session.write_chunk(chunk).unwrap(), StreamControl::Continue);
+        }
+        session.finish().unwrap();
+
+        let expected = b"one\ntwo\nthree\n";
+        assert_eq!(stdout_recording.lock().unwrap().bytes, expected);
+        assert_eq!(factory.recording.borrow().bytes, expected);
+        assert_eq!(fs::read(&destination).unwrap(), expected);
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     // ========================================================================
@@ -1354,63 +1374,513 @@ mod tests {
     // File Writing Tests
     // ========================================================================
 
-    #[test]
-    fn should_create_file_and_write_content() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("test_output.txt");
+    fn directory_artifacts(path: &Path) -> Vec<String> {
+        let mut artifacts = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        artifacts.sort();
+        artifacts
+    }
 
-        write_file("test content", &file_path).expect("写入文件应成功");
+    fn create_test_atomic_sink(
+        factory: &dyn AtomicFileFactory,
+        path: &Path,
+    ) -> Result<Box<dyn AtomicFileSink>, OutputError> {
+        let PreparedAtomicFile { sink, exclusions } = factory.prepare(path)?;
+        drop(exclusions);
+        Ok(sink)
+    }
 
-        assert!(file_path.exists());
-        let content = fs::read_to_string(&file_path).expect("读取文件失败");
-        assert_eq!(content, "test content");
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum AtomicStage {
+        Write,
+        Flush,
+        UnwrapWriter,
+        SyncAll,
+        Persist,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ScriptedFailure {
+        CreateTemp,
+        Write,
+        Flush,
+        UnwrapWriter,
+        SyncAll,
+        Persist,
+    }
+
+    #[derive(Debug, Default)]
+    struct AtomicRecording {
+        stages: Vec<AtomicStage>,
+        bytes: Vec<u8>,
+        temporary_path: Option<PathBuf>,
+    }
+
+    struct ScriptedAtomicFileFactory {
+        failure: Option<ScriptedFailure>,
+        max_write: usize,
+        recording: Rc<RefCell<AtomicRecording>>,
+    }
+
+    impl ScriptedAtomicFileFactory {
+        fn new(failure: Option<ScriptedFailure>, max_write: usize) -> Self {
+            Self {
+                failure,
+                max_write,
+                recording: Rc::new(RefCell::new(AtomicRecording::default())),
+            }
+        }
+    }
+
+    impl AtomicFileFactory for ScriptedAtomicFileFactory {
+        fn prepare(&self, requested: &Path) -> Result<PreparedAtomicFile, OutputError> {
+            let target = path_identity::resolve_output_target(requested)?;
+            let requested_path = target.requested_path.clone();
+            let resolved_path = target.resolved_path.clone();
+            let parent = resolved_path.parent().unwrap();
+            if self.failure == Some(ScriptedFailure::CreateTemp) {
+                return Err(OutputError::TempCreateFailed {
+                    directory: parent.to_path_buf(),
+                    source: io::Error::other("scripted temp creation failure"),
+                });
+            }
+
+            fs::create_dir_all(parent).unwrap();
+            let temporary = NamedTempFile::new_in(parent).unwrap();
+            let temporary_path = temporary.path().to_path_buf();
+            self.recording.borrow_mut().temporary_path = Some(temporary_path.clone());
+            let temporary = ScriptedAtomicTemp {
+                failure: self.failure,
+                recording: Rc::clone(&self.recording),
+                temporary,
+            };
+            let writer = ScriptedAtomicWriter {
+                max_write: self.max_write,
+                recording: Rc::clone(&self.recording),
+                temporary,
+            };
+
+            let exclusions = ScanExclusions::new(target, &temporary_path).unwrap();
+            Ok(PreparedAtomicFile {
+                sink: Box::new(AtomicFile::new(
+                    writer,
+                    requested_path,
+                    resolved_path,
+                    temporary_path,
+                )),
+                exclusions,
+            })
+        }
+    }
+
+    struct ScriptedAtomicWriter {
+        max_write: usize,
+        recording: Rc<RefCell<AtomicRecording>>,
+        temporary: ScriptedAtomicTemp,
+    }
+
+    fn scripted_stage_error(stage: ScriptedFailure) -> io::Error {
+        io::Error::other(format!("scripted {stage:?} failure"))
+    }
+
+    impl Write for ScriptedAtomicWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.recording.borrow_mut().stages.push(AtomicStage::Write);
+            if self.temporary.failure == Some(ScriptedFailure::Write)
+                && !self.recording.borrow().bytes.is_empty()
+            {
+                return Err(scripted_stage_error(ScriptedFailure::Write));
+            }
+
+            let amount = bytes.len().min(self.max_write);
+            self.temporary.temporary.write_all(&bytes[..amount])?;
+            self.recording
+                .borrow_mut()
+                .bytes
+                .extend_from_slice(&bytes[..amount]);
+            Ok(amount)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.recording.borrow_mut().stages.push(AtomicStage::Flush);
+            if self.temporary.failure == Some(ScriptedFailure::Flush) {
+                return Err(scripted_stage_error(ScriptedFailure::Flush));
+            }
+            self.temporary.temporary.flush()
+        }
+    }
+
+    impl AtomicFileWriter for ScriptedAtomicWriter {
+        type Temporary = ScriptedAtomicTemp;
+
+        fn into_temporary(self) -> Result<Self::Temporary, WriterUnwrapError<Self>> {
+            self.recording
+                .borrow_mut()
+                .stages
+                .push(AtomicStage::UnwrapWriter);
+            if self.temporary.failure == Some(ScriptedFailure::UnwrapWriter) {
+                return Err(WriterUnwrapError {
+                    source: scripted_stage_error(ScriptedFailure::UnwrapWriter),
+                    writer: self,
+                });
+            }
+            Ok(self.temporary)
+        }
+    }
+
+    struct ScriptedAtomicTemp {
+        failure: Option<ScriptedFailure>,
+        recording: Rc<RefCell<AtomicRecording>>,
+        temporary: NamedTempFile,
+    }
+
+    impl AtomicTempFile for ScriptedAtomicTemp {
+        fn sync_all(&self) -> io::Result<()> {
+            self.recording
+                .borrow_mut()
+                .stages
+                .push(AtomicStage::SyncAll);
+            if self.failure == Some(ScriptedFailure::SyncAll) {
+                return Err(scripted_stage_error(ScriptedFailure::SyncAll));
+            }
+            self.temporary.as_file().sync_all()
+        }
+
+        fn persist(self, final_path: &Path) -> Result<(), AtomicPersistError<Self>> {
+            self.recording
+                .borrow_mut()
+                .stages
+                .push(AtomicStage::Persist);
+            if self.failure == Some(ScriptedFailure::Persist) {
+                return Err(AtomicPersistError {
+                    source: scripted_stage_error(ScriptedFailure::Persist),
+                    temporary: self,
+                });
+            }
+
+            let Self {
+                failure,
+                recording,
+                temporary,
+            } = self;
+            NamedTempFile::persist(temporary, final_path)
+                .map(drop)
+                .map_err(|error| AtomicPersistError {
+                    source: error.error,
+                    temporary: Self {
+                        failure,
+                        recording,
+                        temporary: error.file,
+                    },
+                })
+        }
+    }
+
+    fn expected_stages(write_count: usize, failure: Option<ScriptedFailure>) -> Vec<AtomicStage> {
+        let mut stages = vec![AtomicStage::Write; write_count];
+        if failure == Some(ScriptedFailure::Write) {
+            return stages;
+        }
+        for (commit_failure, stage) in [
+            (ScriptedFailure::Flush, AtomicStage::Flush),
+            (ScriptedFailure::UnwrapWriter, AtomicStage::UnwrapWriter),
+            (ScriptedFailure::SyncAll, AtomicStage::SyncAll),
+            (ScriptedFailure::Persist, AtomicStage::Persist),
+        ] {
+            stages.push(stage);
+            if failure == Some(commit_failure) {
+                break;
+            }
+        }
+        stages
+    }
+
+    fn assert_scripted_error_stage(
+        error: OutputError,
+        failure: ScriptedFailure,
+        final_path: &Path,
+        temporary_path: &Path,
+    ) {
+        match (failure, error) {
+            (ScriptedFailure::Write, OutputError::WriteFailed { path, .. })
+            | (ScriptedFailure::Flush, OutputError::FlushFailed { path, .. })
+            | (ScriptedFailure::UnwrapWriter, OutputError::WriterUnwrapFailed { path, .. })
+            | (ScriptedFailure::SyncAll, OutputError::SyncFailed { path, .. }) => {
+                assert_eq!(path, final_path)
+            }
+            (
+                ScriptedFailure::Persist,
+                OutputError::PersistFailed {
+                    temporary_path: actual_temp,
+                    final_path: actual_final,
+                    ..
+                },
+            ) => {
+                assert_eq!(actual_temp, temporary_path);
+                assert_eq!(actual_final, final_path);
+            }
+            (expected, actual) => panic!("expected {expected:?} error, got {actual:?}"),
+        }
     }
 
     #[test]
-    fn should_create_parent_directories_when_writing() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("subdir1/subdir2/test.txt");
+    fn output_session_uses_write_all_for_partial_file_writes() {
+        let root = tempdir().unwrap();
+        let final_path = root.path().join("report.txt");
+        fs::write(&final_path, b"old report").unwrap();
+        let config = file_output_config(&final_path, true);
+        let factory = ScriptedAtomicFileFactory::new(None, 2);
+        let mut session =
+            OutputSession::prepare_with_factory(&config, io::sink(), false, &factory).unwrap();
 
-        write_file("nested content", &file_path).expect("写入嵌套文件应成功");
+        session.write_chunk(b"abcdef").unwrap();
+        let committed = session.finish().unwrap().committed_path.unwrap();
 
-        assert!(file_path.exists());
-        let content = fs::read_to_string(&file_path).expect("读取文件失败");
-        assert_eq!(content, "nested content");
+        let recording = factory.recording.borrow();
+        let temporary_path = recording.temporary_path.as_ref().unwrap();
+        assert_eq!(committed, final_path);
+        assert_eq!(recording.bytes, b"abcdef");
+        assert_eq!(recording.stages, expected_stages(3, None));
+        assert_eq!(fs::read(&final_path).unwrap(), b"abcdef");
+        assert!(!temporary_path.exists());
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     #[test]
-    fn should_overwrite_existing_file() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("overwrite.txt");
+    fn output_session_preserves_old_target_on_each_sink_failure() {
+        for failure in [
+            ScriptedFailure::Write,
+            ScriptedFailure::Flush,
+            ScriptedFailure::UnwrapWriter,
+            ScriptedFailure::SyncAll,
+            ScriptedFailure::Persist,
+        ] {
+            let root = tempdir().unwrap();
+            let final_path = root.path().join("report.txt");
+            fs::write(&final_path, b"old report").unwrap();
+            let config = file_output_config(&final_path, true);
+            let factory = ScriptedAtomicFileFactory::new(Some(failure), 3);
+            let prepared =
+                OutputSession::prepare_with_factory(&config, io::sink(), false, &factory).unwrap();
 
-        write_file("first content", &file_path).expect("首次写入应成功");
-        write_file("second content", &file_path).expect("覆盖写入应成功");
+            let error = if failure == ScriptedFailure::Write {
+                let mut session = prepared;
+                session.write_chunk(b"new report").unwrap_err()
+            } else {
+                let mut session = prepared;
+                session.write_chunk(b"new report").unwrap();
+                session.finish().unwrap_err()
+            };
 
-        let content = fs::read_to_string(&file_path).expect("读取文件失败");
-        assert_eq!(content, "second content");
+            let recording = factory.recording.borrow();
+            let temporary_path = recording.temporary_path.as_ref().unwrap();
+            let write_count = if failure == ScriptedFailure::Write {
+                2
+            } else {
+                4
+            };
+            assert_scripted_error_stage(error, failure, &final_path, temporary_path);
+            assert_eq!(
+                recording.stages,
+                expected_stages(write_count, Some(failure)),
+                "stage order for {failure:?}"
+            );
+            if failure == ScriptedFailure::Write {
+                assert_eq!(recording.bytes, b"new");
+            } else {
+                assert_eq!(recording.bytes, b"new report");
+            }
+            assert_eq!(fs::read(&final_path).unwrap(), b"old report");
+            assert!(!temporary_path.exists());
+            assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
+        }
     }
 
     #[test]
-    fn should_write_empty_content() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("empty.txt");
+    fn output_session_reports_temp_creation_without_touching_old_target() {
+        let root = tempdir().unwrap();
+        let final_path = root.path().join("report.txt");
+        fs::write(&final_path, b"old report").unwrap();
+        let config = file_output_config(&final_path, true);
+        let factory = ScriptedAtomicFileFactory::new(Some(ScriptedFailure::CreateTemp), usize::MAX);
 
-        write_file("", &file_path).expect("写入空内容应成功");
+        let error = match OutputSession::prepare_with_factory(&config, io::sink(), false, &factory)
+        {
+            Ok(_) => panic!("temporary creation unexpectedly succeeded"),
+            Err(error) => error,
+        };
 
-        assert!(file_path.exists());
-        let content = fs::read_to_string(&file_path).expect("读取文件失败");
-        assert!(content.is_empty());
+        match error {
+            OutputError::TempCreateFailed { directory, .. } => {
+                assert_eq!(directory, root.path())
+            }
+            other => panic!("expected TempCreateFailed, got {other:?}"),
+        }
+        assert!(factory.recording.borrow().temporary_path.is_none());
+        assert_eq!(fs::read(&final_path).unwrap(), b"old report");
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     #[test]
-    fn should_write_unicode_content() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("unicode.txt");
+    fn atomic_factory_reports_parent_creation_failure_without_artifacts() {
+        let root = tempdir().unwrap();
+        let blocking_file = root.path().join("blocked");
+        fs::write(&blocking_file, b"user data").unwrap();
+        let final_path = blocking_file.join("report.txt");
+        let factory = NamedTempFileFactory;
 
-        write_file("你好世界 🌍 émoji", &file_path).expect("写入Unicode内容应成功");
+        let error = match create_test_atomic_sink(&factory, &final_path) {
+            Ok(_) => panic!("parent creation unexpectedly succeeded"),
+            Err(error) => error,
+        };
 
-        let content = fs::read_to_string(&file_path).expect("读取文件失败");
-        assert_eq!(content, "你好世界 🌍 émoji");
+        match error {
+            OutputError::CreateParentFailed { path, .. } => assert_eq!(path, blocking_file),
+            other => panic!("expected CreateParentFailed, got {other:?}"),
+        }
+        assert_eq!(fs::read(&blocking_file).unwrap(), b"user data");
+        assert_eq!(directory_artifacts(root.path()), vec!["blocked"]);
+    }
+
+    #[test]
+    fn atomic_sink_drop_without_commit_preserves_old_target() {
+        let root = tempdir().unwrap();
+        let final_path = root.path().join("report.txt");
+        fs::write(&final_path, b"old report").unwrap();
+        let factory = NamedTempFileFactory;
+        let mut sink = create_test_atomic_sink(&factory, &final_path).unwrap();
+        let temporary_path = sink.temp_path().to_path_buf();
+        sink.write_all(b"uncommitted report").unwrap();
+        assert!(temporary_path.exists());
+
+        drop(sink);
+
+        assert_eq!(fs::read(&final_path).unwrap(), b"old report");
+        assert!(!temporary_path.exists());
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
+    }
+
+    #[test]
+    fn atomic_sink_recovers_temp_after_real_persist_failure() {
+        let root = tempdir().unwrap();
+        let final_path = root.path().join("existing-directory");
+        fs::create_dir(&final_path).unwrap();
+        fs::write(final_path.join("user.txt"), b"user data").unwrap();
+        let factory = NamedTempFileFactory;
+        let mut sink = create_test_atomic_sink(&factory, &final_path).unwrap();
+        let temporary_path = sink.temp_path().to_path_buf();
+        sink.write_all(b"new report").unwrap();
+
+        let error = sink.commit().unwrap_err();
+
+        match error {
+            OutputError::PersistFailed {
+                temporary_path: actual_temp,
+                final_path: actual_final,
+                ..
+            } => {
+                assert_eq!(actual_temp, temporary_path);
+                assert_eq!(actual_final, final_path);
+            }
+            other => panic!("expected PersistFailed, got {other:?}"),
+        }
+        assert_eq!(fs::read(final_path.join("user.txt")).unwrap(), b"user data");
+        assert!(!temporary_path.exists());
+        assert_eq!(directory_artifacts(root.path()), vec!["existing-directory"]);
+        assert_eq!(directory_artifacts(&final_path), vec!["user.txt"]);
+    }
+
+    #[test]
+    fn atomic_sink_commits_through_an_existing_symlink() {
+        let root = tempdir().unwrap();
+        let requested_parent = root.path().join("requested");
+        let resolved_parent = root.path().join("resolved");
+        fs::create_dir(&requested_parent).unwrap();
+        fs::create_dir(&resolved_parent).unwrap();
+        let resolved_path = resolved_parent.join("real.txt");
+        let requested_path = requested_parent.join("output.txt");
+        fs::write(&resolved_path, b"old report").unwrap();
+        if !create_output_symlink_or_skip(&resolved_path, &requested_path) {
+            return;
+        }
+        let factory = NamedTempFileFactory;
+        let mut sink = create_test_atomic_sink(&factory, &requested_path).unwrap();
+        let temporary_path = sink.temp_path().to_path_buf();
+        assert_eq!(
+            sink.final_path(),
+            std::path::absolute(&requested_path).unwrap()
+        );
+        assert_eq!(
+            fs::canonicalize(temporary_path.parent().unwrap()).unwrap(),
+            fs::canonicalize(&resolved_parent).unwrap()
+        );
+        sink.write_all(b"new report").unwrap();
+
+        let committed_path = sink.commit().unwrap();
+
+        assert_eq!(committed_path, fs::canonicalize(&resolved_path).unwrap());
+        assert!(
+            fs::symlink_metadata(&requested_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&resolved_path).unwrap(), b"new report");
+        assert_eq!(fs::read(&requested_path).unwrap(), b"new report");
+        assert!(!temporary_path.exists());
+        assert_eq!(directory_artifacts(&requested_parent), vec!["output.txt"]);
+        assert_eq!(directory_artifacts(&resolved_parent), vec!["real.txt"]);
+    }
+
+    fn create_output_symlink_or_skip(target: &Path, link: &Path) -> bool {
+        match std::os::windows::fs::symlink_file(target, link) {
+            Ok(()) => true,
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) =>
+            {
+                eprintln!(
+                    "SKIP: creating a real file symlink requires a Windows privilege: {error}"
+                );
+                false
+            }
+            Err(error) => panic!("failed to create test file symlink: {error}"),
+        }
+    }
+
+    #[test]
+    fn atomic_sink_creates_a_missing_parent() {
+        let root = tempdir().unwrap();
+        let parent = root.path().join("missing").join("nested");
+        let final_path = parent.join("report.txt");
+        let factory = NamedTempFileFactory;
+
+        let sink = create_test_atomic_sink(&factory, &final_path).unwrap();
+
+        assert!(parent.is_dir());
+        assert_eq!(sink.temp_path().parent(), Some(parent.as_path()));
+        drop(sink);
+        assert_eq!(directory_artifacts(&parent), Vec::<String>::new());
+    }
+
+    #[test]
+    fn atomic_sink_commits_through_a_same_directory_temp() {
+        let root = tempdir().unwrap();
+        let final_path = root.path().join("report.txt");
+        fs::write(&final_path, b"old report").unwrap();
+        let factory = NamedTempFileFactory;
+        let mut sink = create_test_atomic_sink(&factory, &final_path).unwrap();
+        let temporary_path = sink.temp_path().to_path_buf();
+
+        sink.write_all(b"new report").unwrap();
+        let committed_path = sink.commit().unwrap();
+
+        assert_eq!(temporary_path.parent(), committed_path.parent());
+        assert_eq!(fs::read(&final_path).unwrap(), b"new report");
+        assert!(!temporary_path.exists());
+        assert_eq!(directory_artifacts(root.path()), vec!["report.txt"]);
     }
 
     // ========================================================================
@@ -1434,432 +1904,5 @@ mod tests {
         if let Err(OutputError::InvalidOutputPath { reason, .. }) = result {
             assert!(reason.contains("directory"));
         }
-    }
-
-    // ========================================================================
-    // Silent Mode Tests
-    // ========================================================================
-
-    #[test]
-    fn should_skip_output_in_silent_mode() {
-        let mut config = Config::default();
-        config.output.silent = true;
-
-        let result = write_stdout("test", &config);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn should_skip_file_notice_in_silent_mode() {
-        let mut config = Config::default();
-        config.output.silent = true;
-
-        let result = print_file_notice(Path::new("test.txt"), &config);
-        assert!(result.is_ok());
-    }
-
-    // ========================================================================
-    // Root Path Formatting Tests
-    // ========================================================================
-
-    #[test]
-    fn should_format_root_path_with_drive_letter() {
-        let path = PathBuf::from(r"C:\Users\Test");
-        let formatted = format_root_path(&path);
-        assert_eq!(formatted, "C:.");
-    }
-
-    #[test]
-    fn should_format_root_path_lowercase_drive() {
-        let path = PathBuf::from(r"d:\data");
-        let formatted = format_root_path(&path);
-        assert_eq!(formatted, "D:.");
-    }
-
-    #[test]
-    fn should_format_relative_path() {
-        let path = PathBuf::from("relative/path");
-        let formatted = format_root_path(&path);
-        assert_eq!(formatted, "relative/path");
-    }
-
-    // ========================================================================
-    // DirNode Tests
-    // ========================================================================
-
-    #[test]
-    fn should_create_empty_dir_node() {
-        let node = DirNode::new();
-        assert_eq!(node.node_type, "dir");
-        assert!(node.files.is_empty());
-        assert!(node.dirs.is_empty());
-        assert!(node.size.is_none());
-        assert!(node.disk_usage.is_none());
-        assert!(node.modified.is_none());
-    }
-
-    #[test]
-    fn should_convert_tree_to_dir_node() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let dir_node = tree_to_dir_node(&tree, &config);
-
-        assert_eq!(dir_node.node_type, "dir");
-        assert!(dir_node.files.contains(&"file1.txt".to_string()));
-        assert!(dir_node.dirs.contains_key("subdir"));
-    }
-
-    #[test]
-    fn should_convert_tree_to_dir_node_without_files() {
-        let tree = create_test_tree();
-        let config = Config::default();
-
-        let dir_node = tree_to_dir_node(&tree, &config);
-
-        assert!(dir_node.files.is_empty());
-        assert!(dir_node.dirs.contains_key("subdir"));
-    }
-
-    // ========================================================================
-    // StructuredOutput Tests
-    // ========================================================================
-
-    #[test]
-    fn should_create_structured_output() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let output = create_structured_output(&tree, &config);
-
-        assert_eq!(output.schema, SCHEMA_VERSION);
-        assert_eq!(output.root.node_type, "dir");
-    }
-
-    #[test]
-    fn should_include_disk_usage_in_structured_output() {
-        let mut tree = create_test_tree();
-        tree.compute_disk_usage();
-
-        let mut config = Config {
-            batch_mode: true,
-            ..Default::default()
-        };
-        config.render.show_disk_usage = true;
-
-        let output = create_structured_output(&tree, &config);
-
-        assert!(output.root.disk_usage.is_some());
-    }
-
-    // ========================================================================
-    // Round-Trip Tests
-    // ========================================================================
-
-    #[test]
-    fn should_deserialize_json_output() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("序列化应成功");
-        let parsed: StructuredOutput = serde_json::from_str(&json).expect("反序列化应成功");
-
-        assert_eq!(parsed.schema, SCHEMA_VERSION);
-        assert_eq!(parsed.root.node_type, "dir");
-    }
-
-    #[test]
-    fn should_deserialize_yaml_output() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let yaml = serialize_yaml(&tree, &config).expect("序列化应成功");
-        let parsed: StructuredOutput = serde_yaml::from_str(&yaml).expect("反序列化应成功");
-
-        assert_eq!(parsed.schema, SCHEMA_VERSION);
-        assert_eq!(parsed.root.node_type, "dir");
-    }
-
-    // ========================================================================
-    // Edge Cases Tests
-    // ========================================================================
-
-    #[test]
-    fn should_handle_special_characters_in_filenames() {
-        let mut root = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-        root.children.push(TreeNode::new(
-            PathBuf::from("root/file with spaces.txt"),
-            EntryKind::File,
-            EntryMetadata::default(),
-        ));
-        root.children.push(TreeNode::new(
-            PathBuf::from("root/文件名.txt"),
-            EntryKind::File,
-            EntryMetadata::default(),
-        ));
-
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&root, &config).expect("序列化应成功");
-
-        assert!(json.contains("file with spaces.txt"));
-        assert!(json.contains("文件名.txt"));
-    }
-
-    #[test]
-    fn should_handle_deeply_nested_structure() {
-        let tree = create_deep_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("序列化应成功");
-        let yaml = serialize_yaml(&tree, &config).expect("序列化应成功");
-        let toml = serialize_toml(&tree, &config).expect("序列化应成功");
-
-        assert!(json.contains("level2"));
-        assert!(yaml.contains("level2"));
-        assert!(toml.contains("level2"));
-    }
-
-    #[test]
-    fn should_handle_many_files() {
-        let mut root = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-
-        for i in 0..100 {
-            root.children.push(TreeNode::new(
-                PathBuf::from(format!("root/file{}.txt", i)),
-                EntryKind::File,
-                EntryMetadata::default(),
-            ));
-        }
-
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&root, &config).expect("序列化应成功");
-
-        assert!(json.contains("file0.txt"));
-        assert!(json.contains("file99.txt"));
-    }
-
-    #[test]
-    fn should_handle_many_directories() {
-        let mut root = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-
-        for i in 0..50 {
-            root.children.push(TreeNode::new(
-                PathBuf::from(format!("root/dir{}", i)),
-                EntryKind::Directory,
-                EntryMetadata::default(),
-            ));
-        }
-
-        let config = Config::default();
-
-        let json = serialize_json(&root, &config).expect("序列化应成功");
-
-        assert!(json.contains("dir0"));
-        assert!(json.contains("dir49"));
-    }
-
-    // ========================================================================
-    // Metadata Tests
-    // ========================================================================
-
-    #[test]
-    fn should_include_file_metadata_in_json_when_enabled() {
-        let mut root = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-        root.children.push(TreeNode::new(
-            PathBuf::from("root/file.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 12345,
-                modified: Some(SystemTime::now()),
-                ..Default::default()
-            },
-        ));
-
-        let mut config = Config::default();
-        config.scan.show_files = true;
-        config.render.show_size = true;
-        config.render.show_date = true;
-
-        let json = serialize_json(&root, &config).expect("序列化应成功");
-
-        assert!(json.contains("\"name\": \"file.txt\""));
-        assert!(json.contains("\"size\": 12345"));
-        assert!(json.contains("\"modified\""));
-    }
-
-    #[test]
-    fn should_not_include_file_metadata_when_disabled() {
-        let mut root = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-        root.children.push(TreeNode::new(
-            PathBuf::from("root/file.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 12345,
-                ..Default::default()
-            },
-        ));
-
-        let mut config = Config::default();
-        config.scan.show_files = true;
-        config.render.show_size = false;
-        config.render.show_date = false;
-
-        let json = serialize_json(&root, &config).expect("序列化应成功");
-
-        // Files should be simple strings when no metadata is requested
-        assert!(json.contains("\"file.txt\""));
-        // Should not contain size as a separate field
-        assert!(!json.contains("\"size\": 12345"));
-    }
-
-    // ========================================================================
-    // TomlOutput Tests
-    // ========================================================================
-
-    #[test]
-    fn should_convert_structured_to_toml_output() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let structured = create_structured_output(&tree, &config);
-        let toml_output = TomlOutput::from_structured(&structured);
-
-        assert_eq!(toml_output.schema, SCHEMA_VERSION);
-        assert_eq!(toml_output.root.node_type, "dir");
-        assert!(toml_output.root.files.contains(&"file1.txt".to_string()));
-    }
-
-    #[test]
-    fn should_extract_file_names_from_objects() {
-        let mut root = TreeNode::new(
-            PathBuf::from("root"),
-            EntryKind::Directory,
-            EntryMetadata::default(),
-        );
-        root.children.push(TreeNode::new(
-            PathBuf::from("root/file.txt"),
-            EntryKind::File,
-            EntryMetadata {
-                size: 100,
-                ..Default::default()
-            },
-        ));
-
-        let mut config = Config::default();
-        config.scan.show_files = true;
-        config.render.show_size = true;
-
-        let structured = create_structured_output(&root, &config);
-        let toml_output = TomlOutput::from_structured(&structured);
-
-        assert!(toml_output.root.files.contains(&"file.txt".to_string()));
-    }
-
-    // ========================================================================
-    // Integration Tests
-    // ========================================================================
-
-    #[test]
-    fn should_serialize_all_formats_consistently() {
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("JSON序列化应成功");
-        let yaml = serialize_yaml(&tree, &config).expect("YAML序列化应成功");
-        let toml = serialize_toml(&tree, &config).expect("TOML序列化应成功");
-
-        // All formats should contain the schema version
-        assert!(json.contains("treepp.pretty.v1"));
-        assert!(yaml.contains("treepp.pretty.v1"));
-        assert!(toml.contains("treepp.pretty.v1"));
-
-        // All formats should contain file names
-        assert!(json.contains("file1.txt"));
-        assert!(yaml.contains("file1.txt"));
-        assert!(toml.contains("file1.txt"));
-
-        // All formats should contain directory names
-        assert!(json.contains("subdir"));
-        assert!(yaml.contains("subdir"));
-        assert!(toml.contains("subdir"));
-    }
-
-    #[test]
-    fn should_write_json_to_file() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("output.json");
-
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let json = serialize_json(&tree, &config).expect("序列化应成功");
-        write_file(&json, &file_path).expect("写入应成功");
-
-        let content = fs::read_to_string(&file_path).expect("读取失败");
-        assert!(content.contains("treepp.pretty.v1"));
-    }
-
-    #[test]
-    fn should_write_yaml_to_file() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("output.yml");
-
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let yaml = serialize_yaml(&tree, &config).expect("序列化应成功");
-        write_file(&yaml, &file_path).expect("写入应成功");
-
-        let content = fs::read_to_string(&file_path).expect("读取失败");
-        assert!(content.contains("treepp.pretty.v1"));
-    }
-
-    #[test]
-    fn should_write_toml_to_file() {
-        let dir = tempdir().expect("创建临时目录失败");
-        let file_path = dir.path().join("output.toml");
-
-        let tree = create_test_tree();
-        let mut config = Config::default();
-        config.scan.show_files = true;
-
-        let toml = serialize_toml(&tree, &config).expect("序列化应成功");
-        write_file(&toml, &file_path).expect("写入应成功");
-
-        let content = fs::read_to_string(&file_path).expect("读取失败");
-        assert!(content.contains("treepp.pretty.v1"));
     }
 }

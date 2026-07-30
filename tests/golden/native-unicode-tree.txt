@@ -1,0 +1,13 @@
+FROZEN VOLUME LINE  
+FROZEN SERIAL 12345678 ABCD:EF01
+C:\FIXTURE
+│   root.txt
+│   
+├───alpha
+│   │   alpha.txt
+│   │   
+│   ├───nested
+│   │       nested.txt
+│   │       
+│   └───final
+└───omega

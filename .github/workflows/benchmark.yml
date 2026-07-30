@@ -1,0 +1,66 @@
+name: Manual benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact 40-character candidate commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Windows pinned ABBA benchmark
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out exact candidate with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.candidate_sha }}
+
+      - name: Install stable Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc -Vv
+
+      - name: Collect raw benchmark evidence
+        shell: pwsh
+        run: |
+          $Candidate = '${{ inputs.candidate_sha }}'
+          if ($Candidate -cnotmatch '^[0-9a-f]{40}$') {
+            throw "candidate_sha must be an exact lowercase commit SHA: '$Candidate'"
+          }
+          $Head = (& git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $Head -cne $Candidate) {
+            throw "checkout provenance mismatch: requested=$Candidate actual=$Head"
+          }
+          $Digest = & ./scripts/Get-TreeppBuildInputDigest.ps1 `
+            -RepositoryRoot $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0 -or $Digest -cnotmatch '^[0-9a-f]{64}$') {
+            throw "build-input digest failed: '$Digest'"
+          }
+          $EvidenceRoot = Join-Path $env:RUNNER_TEMP 'treepp-0.6.0-performance'
+          & ./scripts/benchmark-0.6.0.ps1 `
+            -RepositoryRoot $env:GITHUB_WORKSPACE `
+            -CandidateCheckpoint $Candidate `
+            -BuildInputDigest $Digest `
+            -EvidenceRoot $EvidenceRoot
+          if ($LASTEXITCODE -ne 0) {
+            throw 'benchmark evidence collection failed'
+          }
+
+      - name: Upload raw evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: treepp-0.6.0-performance-${{ inputs.candidate_sha }}
+          path: ${{ runner.temp }}/treepp-0.6.0-performance/raw
+          if-no-files-found: warn
+          retention-days: 30

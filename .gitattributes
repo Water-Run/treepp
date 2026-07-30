@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+tests/golden/structured-v2.* text eol=lf
+tests/golden/native-*-tree.txt text eol=lf whitespace=-blank-at-eol

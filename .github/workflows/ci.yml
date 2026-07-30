@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - codex/treepp-0.6.0-validation/**
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-stable:
+    name: Windows stable
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install stable Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc -Vv
+
+      - name: Validate workflows with actionlint 1.7.7
+        shell: pwsh
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          $Actionlint = Join-Path (& go env GOPATH).Trim() 'bin/actionlint.exe'
+          $VersionLines = @(& $Actionlint -version)
+          $Version = $VersionLines[0].Trim()
+          if ($LASTEXITCODE -ne 0 -or $Version -cne 'v1.7.7') {
+            throw "actionlint 1.7.7 is unavailable: '$Version'"
+          }
+          & $Actionlint
+          if ($LASTEXITCODE -ne 0) {
+            throw 'actionlint failed'
+          }
+
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        shell: pwsh
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run all target tests
+        shell: pwsh
+        run: cargo test --locked --all-targets --all-features --no-fail-fast
+
+      - name: Run documentation tests
+        shell: pwsh
+        run: cargo test --locked --doc --no-fail-fast
+
+      - name: Build release binary
+        shell: pwsh
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Run strict portable native ASCII compatibility matrix
+        shell: pwsh
+        run: |
+          & ./scripts/run-cargo-test-filter.ps1 `
+            -CargoArgs @('--locked', '--test', 'compatibility_test') `
+            -Filter 'windows_native_matrix' `
+            -Exact
+          if ($LASTEXITCODE -ne 0) {
+            throw 'strict portable native ASCII compatibility matrix failed'
+          }
+
+  windows-msrv:
+    name: Windows Rust 1.85.0
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install Rust 1.85.0
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          cargo +1.85.0 -V
+          rustc +1.85.0 -Vv
+
+      - name: Check every target at the MSRV
+        shell: pwsh
+        run: cargo +1.85.0 check --locked --all-targets
+
+      - name: Test every target at the MSRV
+        shell: pwsh
+        run: cargo +1.85.0 test --locked --all-targets --no-fail-fast
+
+  unsupported-target:
+    name: Reject unsupported target
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install stable Rust and Linux target library
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu --toolchain stable
+
+      - name: Require the exact Windows-only diagnostic
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $Output = @(
+            & cargo check --locked --target x86_64-unknown-linux-gnu --lib 2>&1
+          )
+          $ExitCode = $LASTEXITCODE
+          $Text = $Output -join "`n"
+          $Diagnostic = '(?m)^error: treepp supports Windows only\r?$'
+          $Count = [regex]::Matches($Text, $Diagnostic).Count
+          if ($ExitCode -eq 0 -or $Count -ne 1) {
+            throw "unsupported target contract failed: exit=$ExitCode diagnostic-count=$Count`n$Text"
+          }
+          Write-Host "unsupported target rejected exactly once with exit $ExitCode"
+          # The GitHub pwsh wrapper propagates a residual native exit code.
+          $global:LASTEXITCODE = 0

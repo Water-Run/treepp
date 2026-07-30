@@ -17,11 +17,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub use crate::config::ConfigError;
+use crate::scan::Diagnostic;
 
 /// Top-level error type for tree++.
 ///
@@ -190,6 +192,16 @@ pub enum CliError {
     },
 }
 
+impl CliError {
+    pub(crate) fn invalid_value(option: &str, value: &str, reason: &str) -> Self {
+        Self::InvalidValue {
+            option: option.to_string(),
+            value: value.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
 /// Directory scanning errors.
 ///
 /// Represents errors that occur during directory traversal, including filesystem
@@ -270,6 +282,35 @@ pub enum ScanError {
         source: io::Error,
     },
 
+    /// Failed to inspect an entry while applying exact output exclusions.
+    #[error("Failed to inspect output exclusion identity: {path}")]
+    ExclusionIdentityFailed {
+        /// The directory entry whose identity could not be inspected.
+        path: PathBuf,
+        /// The underlying filesystem identity error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// A recoverable scanner diagnostic promoted to a strict failure.
+    #[error(
+        "Scan failed during {operation:?} at {path}: {message}",
+        operation = .diagnostic.operation,
+        path = .diagnostic.path.display(),
+        message = .diagnostic.message
+    )]
+    DiagnosticFailure {
+        /// Cloneable diagnostic snapshot for the failed operation.
+        diagnostic: Diagnostic,
+    },
+
+    /// Cumulative disk usage could not be represented as a `u64`.
+    #[error("Disk usage overflow while scanning: {path}")]
+    DiskUsageOverflow {
+        /// Directory whose cumulative size overflowed.
+        path: PathBuf,
+    },
+
     /// Error during directory walk traversal.
     #[error("Directory walk error: {message}")]
     WalkError {
@@ -281,6 +322,21 @@ pub enum ScanError {
 }
 
 impl ScanError {
+    /// Promotes a recoverable scanner diagnostic to a strict scan failure.
+    #[must_use]
+    pub const fn from_diagnostic(diagnostic: Diagnostic) -> Self {
+        Self::DiagnosticFailure { diagnostic }
+    }
+
+    /// Returns the scanner diagnostic snapshot carried by this error, if any.
+    #[must_use]
+    pub const fn diagnostic(&self) -> Option<&Diagnostic> {
+        match self {
+            Self::DiagnosticFailure { diagnostic } => Some(diagnostic),
+            _ => None,
+        }
+    }
+
     /// Creates an appropriate scan error from an IO error and path.
     ///
     /// Automatically selects the appropriate error variant based on the IO error kind.
@@ -331,31 +387,6 @@ impl ScanError {
             io::ErrorKind::NotFound => Self::PathNotFound { path },
             io::ErrorKind::PermissionDenied => Self::PermissionDenied { path },
             _ => Self::ReadDirFailed { path, source: err },
-        }
-    }
-}
-
-impl From<walkdir::Error> for ScanError {
-    fn from(err: walkdir::Error) -> Self {
-        let path = err.path().map(PathBuf::from);
-        if let Some(io_err) = err.io_error() {
-            match io_err.kind() {
-                io::ErrorKind::PermissionDenied => {
-                    if let Some(p) = path {
-                        return Self::PermissionDenied { path: p };
-                    }
-                }
-                io::ErrorKind::NotFound => {
-                    if let Some(p) = path {
-                        return Self::PathNotFound { path: p };
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self::WalkError {
-            message: err.to_string(),
-            path,
         }
     }
 }
@@ -472,10 +503,44 @@ impl From<ignore::Error> for MatchError {
     }
 }
 
+/// Stage of the native Windows banner child-process lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerProcessOperation {
+    /// Starting the native process.
+    Spawn,
+    /// Starting the bounded stdout reader.
+    StartStdoutReader,
+    /// Starting the bounded stderr reader.
+    StartStderrReader,
+    /// Waiting for the process deadline or exit.
+    Wait,
+    /// Terminating a process after a lifecycle failure or timeout.
+    Kill,
+    /// Reaping a terminated process.
+    Reap,
+    /// Reading the stdout pipe.
+    ReadStdout,
+    /// Reading the stderr pipe.
+    ReadStderr,
+    /// Joining the stdout reader.
+    JoinStdout,
+    /// Joining the stderr reader.
+    JoinStderr,
+}
+
+/// Native Windows banner process stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerProcessStream {
+    /// Standard output.
+    Stdout,
+    /// Standard error.
+    Stderr,
+}
+
 /// Rendering errors.
 ///
-/// Represents errors that occur during tree structure rendering. These errors
-/// are relatively rare and primarily handle edge cases.
+/// Represents errors that occur during tree structure rendering and native
+/// Windows banner acquisition.
 ///
 /// # Examples
 ///
@@ -516,10 +581,151 @@ pub enum RenderError {
         path_lossy: String,
     },
 
-    /// Failed to fetch Windows tree banner.
-    #[error("Failed to fetch Windows tree banner: {reason}")]
-    BannerFetchFailed {
-        /// The reason for failure.
+    /// Required native banner environment variable is absent.
+    #[error("Windows banner probe environment variable '{variable}' is missing")]
+    BannerProbeEnvironmentMissing {
+        /// Environment-variable name.
+        variable: String,
+    },
+
+    /// Required native banner environment variable is malformed.
+    #[error(
+        "Windows banner probe environment variable '{variable}' has invalid value {value:?}: {reason}"
+    )]
+    BannerProbeEnvironmentInvalid {
+        /// Environment-variable name.
+        variable: String,
+        /// Exact non-Unicode-preserving environment value.
+        value: OsString,
+        /// Validation detail.
+        reason: String,
+    },
+
+    /// The requested scan root cannot be probed without changing its identity.
+    #[error("Windows banner probe does not support root '{root}': {reason}")]
+    BannerProbeRootUnsupported {
+        /// Requested scan root.
+        root: PathBuf,
+        /// Rejection detail.
+        reason: String,
+    },
+
+    /// Secure probe-token entropy could not be obtained.
+    #[error("Windows banner probe nonce generation failed: {reason}")]
+    BannerProbeNonceFailed {
+        /// Entropy-provider failure detail.
+        reason: String,
+    },
+
+    /// Read-only candidate nonexistence check failed.
+    #[error(
+        "Windows banner probe could not check candidate '{candidate}' (OS code {os_code:?}): {reason}"
+    )]
+    BannerProbeCandidateCheckFailed {
+        /// Candidate that could not be checked.
+        candidate: PathBuf,
+        /// I/O failure detail.
+        reason: String,
+        /// Raw Windows error code, when available.
+        os_code: Option<i32>,
+    },
+
+    /// Every bounded probe candidate collided with an existing path.
+    #[error("Windows banner probe exhausted {attempts} candidate attempts under root '{root}'")]
+    BannerProbeCollisionsExhausted {
+        /// Requested scan root.
+        root: PathBuf,
+        /// Number of checked candidates.
+        attempts: u8,
+    },
+
+    /// A native banner process lifecycle operation failed.
+    #[error(
+        "Windows banner process operation {operation:?} failed for '{executable}' (OS code {os_code:?}): {reason}"
+    )]
+    BannerProcessFailed {
+        /// Failing lifecycle stage.
+        operation: BannerProcessOperation,
+        /// Exact native executable path.
+        executable: PathBuf,
+        /// I/O or thread failure detail.
+        reason: String,
+        /// Raw Windows error code, when available.
+        os_code: Option<i32>,
+    },
+
+    /// The native banner process exceeded its configured deadline and was reaped.
+    #[error(
+        "Windows banner process '{executable}' timed out after {timeout_ms} ms for candidate '{candidate}'"
+    )]
+    BannerProcessTimedOut {
+        /// Exact native executable path.
+        executable: PathBuf,
+        /// Exact probe candidate passed to the process.
+        candidate: PathBuf,
+        /// Configured deadline in milliseconds.
+        timeout_ms: u64,
+    },
+
+    /// A native banner output stream exceeded its bounded capture limit.
+    #[error("Windows banner process {stream:?} exceeded the {limit_bytes}-byte capture limit")]
+    BannerProcessOutputTooLarge {
+        /// Stream that exceeded its limit.
+        stream: BannerProcessStream,
+        /// Maximum retained bytes.
+        limit_bytes: usize,
+    },
+
+    /// The native banner process returned a non-success status.
+    #[error(
+        "Windows banner process '{executable}' exited unsuccessfully with code {exit_code:?}; stderr bytes={stderr_len}, prefix={stderr_prefix_hex}"
+    )]
+    BannerProcessExited {
+        /// Exact native executable path.
+        executable: PathBuf,
+        /// Process exit code, when supplied by Windows.
+        exit_code: Option<i32>,
+        /// Bounded stderr byte length.
+        stderr_len: usize,
+        /// Uppercase hexadecimal preview of raw stderr.
+        stderr_prefix_hex: String,
+    },
+
+    /// The successful native banner process unexpectedly wrote to stderr.
+    #[error(
+        "Windows banner process '{executable}' wrote unexpected stderr; bytes={stderr_len}, prefix={stderr_prefix_hex}"
+    )]
+    BannerProcessUnexpectedStderr {
+        /// Exact native executable path.
+        executable: PathBuf,
+        /// Bounded stderr byte length.
+        stderr_len: usize,
+        /// Uppercase hexadecimal preview of raw stderr.
+        stderr_prefix_hex: String,
+    },
+
+    /// Native banner bytes could not be decoded with the selected encoding.
+    #[error("Failed to decode Windows tree banner with {encoding}: {reason}")]
+    BannerDecodeFailed {
+        /// Stable name of the attempted encoding.
+        encoding: String,
+        /// Decoder error text.
+        reason: String,
+        /// Raw Windows error code, when supplied by the decoder.
+        os_code: Option<i32>,
+    },
+
+    /// Decoded native banner output did not match the strict probe shape.
+    #[error(
+        "Failed to parse Windows tree banner field '{field}'{line_suffix}: {reason}",
+        line_suffix = line.map_or_else(String::new, |number| format!(" at line {number}"))
+    )]
+    BannerParseFailed {
+        /// Stable identifier for the rejected field or whole output.
+        field: String,
+        /// One-based physical line responsible for the failure, when known.
+        line: Option<usize>,
+        /// Parse failure detail.
         reason: String,
     },
 
@@ -531,6 +737,29 @@ pub enum RenderError {
         /// The reason.
         reason: String,
     },
+}
+
+impl RenderError {
+    pub(crate) const fn is_banner_error(&self) -> bool {
+        match self {
+            Self::BannerDecodeFailed { .. }
+            | Self::BannerParseFailed { .. }
+            | Self::BannerProbeEnvironmentMissing { .. }
+            | Self::BannerProbeEnvironmentInvalid { .. }
+            | Self::BannerProbeRootUnsupported { .. }
+            | Self::BannerProbeNonceFailed { .. }
+            | Self::BannerProbeCandidateCheckFailed { .. }
+            | Self::BannerProbeCollisionsExhausted { .. }
+            | Self::BannerProcessFailed { .. }
+            | Self::BannerProcessTimedOut { .. }
+            | Self::BannerProcessOutputTooLarge { .. }
+            | Self::BannerProcessExited { .. }
+            | Self::BannerProcessUnexpectedStderr { .. } => true,
+            Self::FormatError { .. } | Self::InvalidUtf8Path { .. } | Self::InvalidPath { .. } => {
+                false
+            }
+        }
+    }
 }
 
 /// Output errors.
@@ -560,11 +789,21 @@ pub enum RenderError {
 /// ```
 #[derive(Debug, Error)]
 pub enum OutputError {
-    /// Failed to create output file.
-    #[error("Failed to create output file: {path}")]
-    FileCreateFailed {
-        /// Target file path.
+    /// Failed to create the output parent directory.
+    #[error("Failed to create output parent directory: {path}")]
+    CreateParentFailed {
+        /// Parent directory path.
         path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to create a same-directory temporary output file.
+    #[error("Failed to create temporary output file in: {directory}")]
+    TempCreateFailed {
+        /// Directory in which the temporary file was requested.
+        directory: PathBuf,
         /// The underlying IO error.
         #[source]
         source: io::Error,
@@ -580,6 +819,48 @@ pub enum OutputError {
         source: io::Error,
     },
 
+    /// Failed to flush the buffered temporary output.
+    #[error("Failed to flush temporary output for: {path}")]
+    FlushFailed {
+        /// Requested output path.
+        path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to recover the temporary file from its buffered writer.
+    #[error("Failed to unwrap temporary output writer for: {path}")]
+    WriterUnwrapFailed {
+        /// Requested output path.
+        path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to synchronize the temporary output file.
+    #[error("Failed to synchronize temporary output for: {path}")]
+    SyncFailed {
+        /// Requested output path.
+        path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to atomically persist the temporary output file.
+    #[error("Failed to persist temporary output {temporary_path} to destination: {final_path}")]
+    PersistFailed {
+        /// Temporary file path recovered after the failed persist.
+        temporary_path: PathBuf,
+        /// Concrete output target that was not replaced.
+        final_path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+
     /// Serialization failed.
     #[error("{format} serialization failed: {reason}")]
     SerializationFailed {
@@ -589,9 +870,47 @@ pub enum OutputError {
         reason: String,
     },
 
+    /// A path or path-derived node name cannot be represented losslessly in a
+    /// structured UTF-8 document.
+    #[error("Structured output requires a Unicode path: {path}")]
+    StructuredNonUnicodePath {
+        /// Original path retaining the offending Windows UTF-16 units.
+        path: PathBuf,
+    },
+
+    /// Scan duration cannot be represented by the v2 `elapsed_ms` field.
+    #[error("Structured output elapsed milliseconds exceed u64: {milliseconds}")]
+    StructuredDurationOverflow {
+        /// Full millisecond value before narrowing.
+        milliseconds: u128,
+    },
+
+    /// The scanner result does not have a directory root.
+    #[error("Structured output root is not a directory: {path}")]
+    StructuredRootNotDirectory {
+        /// Invalid scanner root path.
+        path: PathBuf,
+    },
+
+    /// A scanner file node unexpectedly contains children that cannot be
+    /// represented by the v2 file variant.
+    #[error("Structured output file node has children: {path}")]
+    StructuredFileHasChildren {
+        /// Invalid scanner file path.
+        path: PathBuf,
+    },
+
     /// Failed to write to stdout.
     #[error("Failed to write to stdout")]
     StdoutFailed {
+        /// The underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// Failed to write a diagnostic or notice to stderr.
+    #[error("Failed to write to stderr")]
+    StderrFailed {
         /// The underlying IO error.
         #[source]
         source: io::Error,
@@ -608,6 +927,14 @@ pub enum OutputError {
 }
 
 impl OutputError {
+    /// Creates a structured-output error retaining a non-Unicode path.
+    #[must_use]
+    pub fn non_unicode_path(path: &Path) -> Self {
+        Self::StructuredNonUnicodePath {
+            path: path.to_path_buf(),
+        }
+    }
+
     /// Creates a JSON serialization error.
     ///
     /// # Arguments
@@ -687,12 +1014,6 @@ impl OutputError {
             format: "TOML".to_string(),
             reason: reason.into(),
         }
-    }
-}
-
-impl From<io::Error> for OutputError {
-    fn from(err: io::Error) -> Self {
-        Self::StdoutFailed { source: err }
     }
 }
 
@@ -1089,12 +1410,51 @@ mod tests {
     }
 
     #[test]
-    fn render_error_banner_fetch_failed_formats_correctly() {
-        let err = RenderError::BannerFetchFailed {
-            reason: "command failed".to_string(),
+    fn render_error_banner_probe_nonce_failed_formats_correctly() {
+        let err = RenderError::BannerProbeNonceFailed {
+            reason: "entropy unavailable".to_string(),
         };
         let msg = err.to_string();
-        assert!(msg.contains("command failed"));
+        assert!(msg.contains("entropy unavailable"));
+        assert!(!msg.contains("/NB"));
+    }
+
+    #[test]
+    fn render_error_banner_decode_failed_is_typed_cloneable_and_hint_free() {
+        let err = RenderError::BannerDecodeFailed {
+            encoding: "Windows OEM (CP_OEMCP)".to_string(),
+            reason: "invalid byte sequence".to_string(),
+            os_code: Some(1113),
+        };
+        assert_eq!(err.clone(), err);
+        let message = err.to_string();
+        assert!(message.contains("Windows OEM (CP_OEMCP)"));
+        assert!(message.contains("invalid byte sequence"));
+        assert!(!message.contains("/NB"));
+    }
+
+    #[test]
+    fn render_error_banner_parse_failed_preserves_field_and_optional_line() {
+        let with_line = RenderError::BannerParseFailed {
+            field: "invalid_path".to_string(),
+            line: Some(4),
+            reason: "missing token".to_string(),
+        };
+        assert_eq!(
+            with_line.to_string(),
+            "Failed to parse Windows tree banner field 'invalid_path' at line 4: missing token"
+        );
+
+        let whole_output = RenderError::BannerParseFailed {
+            field: "output".to_string(),
+            line: None,
+            reason: "wrong shape".to_string(),
+        };
+        assert_eq!(
+            whole_output.to_string(),
+            "Failed to parse Windows tree banner field 'output': wrong shape"
+        );
+        assert!(!whole_output.to_string().contains("/NB"));
     }
 
     #[test]
@@ -1157,22 +1517,79 @@ mod tests {
     }
 
     #[test]
-    fn output_error_converts_from_io_error() {
-        let io_err = io::Error::new(ErrorKind::BrokenPipe, "pipe broken");
-        let output_err: OutputError = io_err.into();
+    fn output_error_structured_non_unicode_path_preserves_raw_units() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-        assert!(matches!(output_err, OutputError::StdoutFailed { .. }));
+        let expected_units = vec![b'C' as u16, b':' as u16, b'\\' as u16, 0xD800];
+        let original = PathBuf::from(OsString::from_wide(&expected_units));
+        let error = OutputError::non_unicode_path(&original);
+
+        match error {
+            OutputError::StructuredNonUnicodePath { path } => {
+                assert_eq!(
+                    path.as_os_str().encode_wide().collect::<Vec<_>>(),
+                    expected_units
+                );
+            }
+            other => panic!("expected StructuredNonUnicodePath, got {other:?}"),
+        }
     }
 
     #[test]
-    fn output_error_file_create_failed_formats_correctly() {
-        let err = OutputError::FileCreateFailed {
-            path: PathBuf::from("output.json"),
-            source: io::Error::new(ErrorKind::PermissionDenied, "denied"),
+    fn output_error_structured_duration_overflow_is_typed() {
+        let error = OutputError::StructuredDurationOverflow {
+            milliseconds: u128::MAX,
         };
-        let msg = err.to_string();
-        assert!(msg.contains("output.json"));
-        assert!(msg.contains("Failed to create output file:"));
+
+        match error {
+            OutputError::StructuredDurationOverflow { milliseconds } => {
+                assert_eq!(milliseconds, u128::MAX);
+            }
+            other => panic!("expected StructuredDurationOverflow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn output_error_structured_root_not_directory_is_typed() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let expected = PathBuf::from(r"D:\fixture\root.txt");
+        let expected_units = expected.as_os_str().encode_wide().collect::<Vec<_>>();
+        let error = OutputError::StructuredRootNotDirectory {
+            path: expected.clone(),
+        };
+
+        match error {
+            OutputError::StructuredRootNotDirectory { path } => {
+                assert_eq!(
+                    path.as_os_str().encode_wide().collect::<Vec<_>>(),
+                    expected_units
+                );
+            }
+            other => panic!("expected StructuredRootNotDirectory, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn output_error_structured_file_has_children_is_typed() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let expected = PathBuf::from(r"D:\fixture\root\file.txt");
+        let expected_units = expected.as_os_str().encode_wide().collect::<Vec<_>>();
+        let error = OutputError::StructuredFileHasChildren {
+            path: expected.clone(),
+        };
+
+        match error {
+            OutputError::StructuredFileHasChildren { path } => {
+                assert_eq!(
+                    path.as_os_str().encode_wide().collect::<Vec<_>>(),
+                    expected_units
+                );
+            }
+            other => panic!("expected StructuredFileHasChildren, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1308,18 +1725,6 @@ mod tests {
     }
 
     #[test]
-    fn output_error_file_create_failed_preserves_source() {
-        let io_err = io::Error::new(ErrorKind::PermissionDenied, "no permission");
-        let err = OutputError::FileCreateFailed {
-            path: PathBuf::from("test.txt"),
-            source: io_err,
-        };
-
-        let source = std::error::Error::source(&err);
-        assert!(source.is_some());
-    }
-
-    #[test]
     fn output_error_write_failed_preserves_source() {
         let io_err = io::Error::other("write error");
         let err = OutputError::WriteFailed {
@@ -1338,6 +1743,15 @@ mod tests {
 
         let source = std::error::Error::source(&err);
         assert!(source.is_some());
+    }
+
+    #[test]
+    fn output_error_stderr_failed_preserves_source_and_names_stderr() {
+        let io_err = io::Error::new(ErrorKind::WriteZero, "diagnostic failed");
+        let err = OutputError::StderrFailed { source: io_err };
+
+        assert_eq!(err.to_string(), "Failed to write to stderr");
+        assert!(std::error::Error::source(&err).is_some());
     }
 
     #[test]

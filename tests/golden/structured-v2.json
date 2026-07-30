@@ -1,0 +1,101 @@
+{
+  "schema": "treepp.pretty.v2",
+  "complete": false,
+  "diagnostics": [
+    {
+      "path": "D:\\fixture\\root\\alpha\\gone.txt",
+      "operation": "metadata",
+      "kind": "not_found",
+      "message": "entry vanished",
+      "os_code": 2
+    },
+    {
+      "path": "D:\\fixture\\root\\omega\\.gitignore",
+      "operation": "gitignore_parse",
+      "kind": "invalid_data",
+      "message": "bad rule"
+    }
+  ],
+  "summary": {
+    "directories": 4,
+    "files": 5,
+    "elapsed_ms": 7
+  },
+  "root": {
+    "type": "directory",
+    "name": "root",
+    "path": "D:\\fixture\\root",
+    "modified": "2026-07-18T10:20:30.123Z",
+    "disk_usage": 1500,
+    "children": [
+      {
+        "type": "file",
+        "name": "root.txt",
+        "path": "D:\\fixture\\root\\root.txt",
+        "modified": "2026-07-18T10:20:30.124Z",
+        "size": 100
+      },
+      {
+        "type": "file",
+        "name": "z.bin",
+        "path": "D:\\fixture\\root\\z.bin",
+        "size": 200
+      },
+      {
+        "type": "directory",
+        "name": "alpha",
+        "path": "D:\\fixture\\root\\alpha",
+        "modified": "2026-07-18T10:20:30.125Z",
+        "disk_usage": 700,
+        "children": [
+          {
+            "type": "file",
+            "name": "nested.rs",
+            "path": "D:\\fixture\\root\\alpha\\nested.rs",
+            "modified": "2026-07-18T10:20:30.126Z",
+            "size": 300
+          },
+          {
+            "type": "directory",
+            "name": "empty",
+            "path": "D:\\fixture\\root\\alpha\\empty",
+            "disk_usage": 0,
+            "children": []
+          },
+          {
+            "type": "directory",
+            "name": "grand",
+            "path": "D:\\fixture\\root\\alpha\\grand",
+            "modified": "2026-07-18T10:20:30.127Z",
+            "disk_usage": 400,
+            "children": [
+              {
+                "type": "file",
+                "name": "deep.log",
+                "path": "D:\\fixture\\root\\alpha\\grand\\deep.log",
+                "modified": "2026-07-18T10:20:30.128Z",
+                "size": 400
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "directory",
+        "name": "omega",
+        "path": "D:\\fixture\\root\\omega",
+        "modified": "2026-07-18T10:20:30.129Z",
+        "disk_usage": 500,
+        "children": [
+          {
+            "type": "file",
+            "name": "only.dat",
+            "path": "D:\\fixture\\root\\omega\\only.dat",
+            "modified": "2026-07-18T10:20:30.130Z",
+            "size": 500
+          }
+        ]
+      }
+    ]
+  }
+}

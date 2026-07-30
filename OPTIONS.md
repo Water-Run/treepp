@@ -1,858 +1,250 @@
-# `tree++`: Complete Parameter Documentation and Examples
+# `tree++` 0.6.0 option reference
 
-This document provides a comprehensive overview of all parameters and usage examples for [tree++](https://github.com/Water-Run/treepp).
+*[中文](./OPTIONS-zh.md)*
 
-## Sample Directory
+`tree++` is a Windows-only command-line application.
 
-Command examples are based on this sample directory structure:
+## Syntax
 
-```powershell
-PS D:\Data\Rust\tree++> treepp /f
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-> `treepp /F` behaves identically to Windows native `tree /F` (diff-level): displays volume header information and tree structure. Running `treepp` alone maintains the original behavior of showing only directory structure.
-
-## General Usage
-
-```powershell
+```text
 treepp [<PATH>] [<OPTIONS>...]
 ```
 
-- `<PATH>`: Optional, defaults to current directory. When no path is specified, the root is displayed as `X:.` format; when explicitly specified, it shows the full uppercase path.
-- `<OPTIONS>`: Can be repeated and mixed. Supports three forms listed in the table below: `--` (GNU-style, case-sensitive), `-` (short parameters, case-sensitive), and `/` (CMD-style, case-insensitive).
-
-## Output Modes
-
-`tree++` supports two output modes:
-
-### Streaming Output (Default)
-
-Scans, renders, and outputs simultaneously, providing real-time scrolling. Suitable for most interactive scenarios.
-
-### Batch Processing Mode
-
-Explicitly enabled via `--batch` (`-b` / `/B`). Performs complete scan before unified output. The following features **require batch processing mode**:
-
-- Structured output formats (JSON, YAML, TOML)
-- `/DU` (cumulative directory size, requires full tree calculation)
-- `/T` (multi-threaded scanning)
-
-## Detailed Parameter Documentation
-
-### `/?`: Show Help
-
-**Function:** Displays complete parameter help information.
-
-**Syntax:**
+`PATH` defaults to the current directory and may appear before, between, or
+after options. At most one path is accepted. Use `--` to stop option parsing:
 
 ```powershell
-treepp (--help | -h | /?)
+treepp /F -- -switch-like-directory
 ```
 
-**Example:**
+Three option styles may be mixed:
 
-```powershell
-PS D:\Data\Rust\tree++> treepp /?
-tree++: A much better Windows tree command.
+- CMD options such as `/F` and `/DU` are ASCII case-insensitive.
+- Short options such as `-f` and `-H` are case-sensitive.
+- Long options such as `--files` are case-sensitive. Value options also accept
+  `--option=value`.
 
-Usage:
-  treepp [<PATH>] [<OPTIONS>...]
+All options except `--include` and `--exclude` may be specified at most once.
+`--auto-exclude` and `--no-auto-exclude` conflict.
 
-Options:
-  --help, -h, /?              Show help information
-  --version, -v, /V           Show version information
-  --batch, -b, /B             Use batch processing mode
-  --ascii, -a, /A             Draw the tree using ASCII characters
-  --files, -f, /F             Show files
-  --full-path, -p, /FP        Show full paths
-  --human-readable, -H, /HR   Show file sizes in human-readable format
-  --no-indent, -i, /NI        Do not display tree connector lines
-  --reverse, -r, /R           Sort in reverse order
-  --size, -s, /S              Show file size (bytes)
-  --date, -d, /DT             Show last modified date
-  --exclude, -I, /X <PATTERN> Exclude files matching the pattern
-  --level, -L, /L <N>         Limit recursion depth
-  --include, -m, /M <PATTERN> Show only files matching the pattern
-  --disk-usage, -u, /DU       Show cumulative directory sizes (requires --batch)
-  --report, -e, /RP           Show summary statistics at the end
-  --no-win-banner, -N, /NB    Do not show the Windows native tree banner/header
-  --silent, -l, /SI           Silent mode (requires --output)
-  --output, -o, /O <FILE>     Write output to a file (.txt, .json, .yml, .toml)
-                              Note: JSON/YAML/TOML formats require --batch
-  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 32)
-  --gitignore, -g, /G         Respect .gitignore
-  --no-auto-exclude, /NAE     Disable default generated/cache directory exclusions
+## Execution and output modes
 
-More info: https://github.com/Water-Run/treepp
-```
+Streaming text mode is the default. It reads and sorts one directory at a time,
+renders complete lines during traversal, and periodically flushes an
+interactive terminal. It does not retain the complete tree.
 
-### `/V`: Show Version
+`--batch` constructs the visible result in memory. It enables a bounded Rayon
+thread pool, cumulative directory sizes, and structured formats. Its default
+thread count is `min(available logical processors, 8)`, with a minimum of one.
 
-**Function:** Outputs current version information.
+Text is the default format. JSON, YAML, and TOML require `--batch`.
 
-**Syntax:**
+## Complete option table
 
-```powershell
-treepp (--version | -v | /V)
-```
+| Equivalent forms | Value | Meaning |
+|---|---:|---|
+| `--help` `-h` `/?` | — | Show help and exit |
+| `--version` `-v` `/V` | — | Show version and exit |
+| `--files` `-f` `/F` | — | Include files |
+| `--full-path` `-p` `/FP` | — | Show a full path for every entry |
+| `--size` `-s` `/S` | — | Show file size in bytes |
+| `--human-readable` `-H` `/HR` | — | Show scaled file sizes; implies `/S` |
+| `--date` `-d` `/DT` | — | Show last modification time |
+| `--disk-usage` `-u` `/DU` | — | Show recursive directory byte totals; implies `/S`, requires `/B` |
+| `--ascii` `-a` `/A` | — | Use ASCII connectors |
+| `--no-indent` `-i` `/NI` | — | Omit connector glyphs |
+| `--reverse` `-r` `/R` | — | Reverse the deterministic entry order |
+| `--level` `-L` `/L` | non-negative integer | Limit visible recursion depth |
+| `--include` `-m` `/M` | glob | Include matching files; repeatable |
+| `--exclude` `-I` `/X` | glob | Exclude matching file or directory names; repeatable |
+| `--gitignore` `-g` `/G` | — | Apply inherited `.gitignore` rules |
+| `--auto-exclude` `/AE` | — | Enable the developer-directory exclusion preset |
+| `--no-auto-exclude` `/NAE` | — | Explicitly leave that preset disabled |
+| `--all` `-k` `/AL` | — | Include entries carrying the Windows hidden attribute |
+| `--report` `-e` `/RP` | — | Append visible counts and elapsed time |
+| `--no-win-banner` `-N` `/NB` | — | Do not acquire or render the native banner |
+| `--silent` `-l` `/SI` | — | Suppress stdout and the success notice; requires a real output file |
+| `--output` `-o` `/O` | file or `-` | Also write a file, or explicitly select stdout |
+| `--format` `/FMT` | `text`, `json`, `yaml`, `toml` | Select the output format |
+| `--errors` `-E` `/ERR` | `warn`, `strict`, `ignore` | Select recoverable scan-error behavior |
+| `--batch` `-b` `/B` | — | Enable batch processing |
+| `--thread` `-t` `/T` | positive integer | Set batch scan threads; requires `/B` |
 
-**Example:**
+## Text layout
 
-```powershell
-PS D:\Data\Rust\tree++> treepp /v
-tree++ version 0.1.0
+The default Unicode connectors match the native four-column layout:
 
-A much better Windows tree command.
-
-author: WaterRun
-link: https://github.com/Water-Run/treepp
-```
-
-### `/B`: Batch Processing Mode
-
-**Function:** Enables batch processing mode, performing complete scan before unified output. Some features (such as structured output, disk usage calculation, multi-threaded scanning) require this mode.
-
-**Syntax:**
-
-```powershell
-treepp (--batch | -b | /B) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /b /f /du
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore        1698
-│  Cargo.lock        19029
-│  Cargo.toml        1028
-│  LICENSE        35821
-│  OPTIONS-zh.md        19048
-│  OPTIONS.md        18812
-│  README-zh.md        4487
-│  README.md        4915
+```text
+├───
+└───
 │
-└─src        387614
-        cli.rs        68292
-        config.rs        41695
-        error.rs        28022
-        main.rs        11041
-        output.rs        25693
-        render.rs        118425
-        scan.rs        94446
 ```
 
-### `/A`: Draw Tree with ASCII Characters
+`/A` uses `+---`, `\---`, and `|   `. `/NI` keeps hierarchy through spaces but
+removes connector glyphs. Files are emitted before child directories, and
+names use deterministic case-insensitive Windows ordering. `/R` reverses that
+order.
 
-**Function:** Outputs tree using ASCII characters, compatible with `tree /A`.
+Without `/F`, files are not visible or included in `/RP` file counts. `/DU`
+still reads the descendants needed for cumulative sizes, but `/L` continues to
+control visible nodes, structured children, and report counts.
 
-**Syntax:**
+The native banner is enabled by default. It is acquired once per run from
+`%SystemRoot%\System32\tree.com`, decoded strictly with the active Windows OEM
+code page, and parsed before output begins. The probe uses a guaranteed-missing
+path and performs no filesystem writes. Acquisition, decoding, or parsing
+failure stops the command with output exit code 3; `/NB` avoids the probe.
+
+## Depth, matching, and visibility
+
+The root is depth 0:
+
+- `/L 0` renders only the root and any requested header/report.
+- `/L 1` renders direct children.
+- Higher values add the corresponding visible descendant levels.
+
+Glob matching is ASCII case-insensitive and applies to entry names:
+
+- `/M` restricts files; directories remain traversable so matching descendants
+  can be found.
+- `/X` excludes both matching files and matching directory subtrees.
+- Multiple `/M` patterns are ORed. Multiple `/X` patterns are ORed.
+- `/G` loads inherited `.gitignore` rules through the same scanner pipeline.
+
+Entries with the Windows hidden attribute are excluded unless `/AL` is used.
+Directory reparse points and symbolic links are displayed when otherwise
+visible but are not traversed, preventing cycles.
+
+`/AE` excludes directories whose names match this preset
+case-insensitively:
+
+```text
+.git .hg .idea .mypy_cache .next .node .nuxt .pytest_cache
+.ruff_cache .svn .venv .vscode __pycache__ build dist
+node_modules target venv
+```
+
+The preset is disabled by default. It only applies to directories, not
+same-named files.
+
+## Scan-error policies
+
+Recoverable failures include opening/iterating a directory, reading an entry
+or metadata, and reading/parsing/building `.gitignore` rules.
+
+| Policy | Behavior | Exit status after only recoverable failures |
+|---|---|---:|
+| `warn` (default) | Continue, retain ordered diagnostics, write warnings to stderr | 0 |
+| `strict` | Stop at the first diagnostic | 2 |
+| `ignore` | Continue without diagnostic detail | 0 |
+
+Both `warn` and `ignore` mark a structured document as `complete: false`.
+Unrecoverable scan failures, including size overflow, remain exit 2 for every
+policy.
+
+Text warnings are written only to stderr. Structured output contains stable
+diagnostic records and, under `warn`, also reports them on stderr. Control
+characters in human-readable diagnostics are escaped.
+
+## Output destinations
+
+With no `--output`, content is written to stdout. A real output path writes the
+same bytes to stdout and the file; add `/SI` to write only the file.
+`--output -` explicitly selects stdout and cannot be combined with `/SI`.
+
+If `--format` is omitted, a real output path infers the format from `.json`,
+`.yml`, `.yaml`, or `.toml`; every other extension selects text. An explicit
+`--format` wins over the extension.
+
+File handling is transactional:
+
+1. Missing parent directories are created.
+2. Content is written and synchronized through a uniquely named temporary file
+   in the destination directory.
+3. The temporary file atomically replaces the destination only after all
+   content succeeds.
+4. The destination and active temporary file are excluded from traversal,
+   including equivalent path aliases.
+
+An existing destination therefore remains unchanged when rendering,
+serialization, or file writing fails. Streaming stdout cannot be rolled back
+after bytes have already been observed.
+
+Successful file writes produce `output: <path>` on stderr after commit.
+`/SI` suppresses that notice, but not scan warnings or fatal errors.
+Structured stdout is never polluted by notices.
+
+## Structured output
+
+JSON, YAML, and TOML serialize the same recursive
+`treepp.pretty.v2` document and end with one newline:
+
+```text
+schema
+complete
+diagnostics[]
+summary?                 # present with /RP
+root
+  type = directory
+  name
+  path                   # always present for root
+  modified?              # /DT
+  disk_usage?            # /DU
+  children[]
+    type = directory | file
+    name
+    path?                # /FP for descendants
+    modified?            # /DT
+    disk_usage? | size?  # /DU for directories; /S or /HR for files
+    children[]?          # directories only
+```
+
+Version 2 has no compatibility switch for the former schema. Optional fields
+are omitted instead of serialized as null. Byte sizes are integers in all
+formats, timestamps are UTC RFC 3339 values with millisecond precision, and
+node order matches text order including `/R`.
+
+TOML integers are limited to `i64::MAX`; an out-of-range value is an output
+error and does not replace an existing destination.
+
+## Common examples
 
 ```powershell
-treepp (--ascii | -a | /A) [<PATH>]
+# Native-style tree with files, no banner probe
+treepp C:\src /F /NB
+
+# Two include globs, an excluded directory, hidden entries, and depth 3
+treepp C:\src /F /AL /L 3 /M *.rs /M *.toml /X target
+
+# Visible directory totals and report, using four batch threads
+treepp C:\src /B /F /DU /RP /T 4
+
+# Clean JSON on stdout
+treepp C:\src /B /F /S /DT /RP --format json
+
+# Atomic YAML file only
+treepp C:\src /B /F --format yaml /O reports\tree.yaml /SI
+
+# Fail on the first recoverable scanner problem
+treepp C:\src /F --errors strict
 ```
 
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /a
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-\---src
-```
-
-### `/F`: Show Files
-
-**Function:** Lists file entries in the directory tree.
-
-**Syntax:**
-
-```powershell
-treepp (--files | -f | /F) [<PATH>]
-```
-
-**Example (combined with `/A`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /a /f
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-|   .gitignore
-|   Cargo.lock
-|   Cargo.toml
-|   LICENSE
-|   OPTIONS-zh.md
-|   OPTIONS.md
-|   README-zh.md
-|   README.md
-|
-\---src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-### `/FP`: Show Full Paths
-
-**Function:** Displays all entries with absolute paths.
-
-**Syntax:**
-
-```powershell
-treepp (--full-path | -p | /FP) [<PATH>]
-```
-
-**Example (combined with `/F`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /fp
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  D:\Data\Rust\tree++\.gitignore
-│  D:\Data\Rust\tree++\Cargo.lock
-│  D:\Data\Rust\tree++\Cargo.toml
-│  D:\Data\Rust\tree++\LICENSE
-│  D:\Data\Rust\tree++\OPTIONS-zh.md
-│  D:\Data\Rust\tree++\OPTIONS.md
-│  D:\Data\Rust\tree++\README-zh.md
-│  D:\Data\Rust\tree++\README.md
-│
-└─D:\Data\Rust\tree++\src
-        D:\Data\Rust\tree++\src\cli.rs
-        D:\Data\Rust\tree++\src\config.rs
-        D:\Data\Rust\tree++\src\error.rs
-        D:\Data\Rust\tree++\src\main.rs
-        D:\Data\Rust\tree++\src\output.rs
-        D:\Data\Rust\tree++\src\render.rs
-        D:\Data\Rust\tree++\src\scan.rs
-```
-
-### `/HR`: Human-Readable File Sizes
-
-**Function:** Converts file sizes to readable units like B/KB/MB/GB/TB. Enabling this option automatically enables `/S`.
-
-**Syntax:**
-
-```powershell
-treepp (--human-readable | -H | /HR) [<PATH>]
-```
-
-**Example (`/HR /F`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /hr /f
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore        1.7 KB
-│  Cargo.lock        18.6 KB
-│  Cargo.toml        1.0 KB
-│  LICENSE        35.0 KB
-│  OPTIONS-zh.md        18.6 KB
-│  OPTIONS.md        18.4 KB
-│  README-zh.md        4.4 KB
-│  README.md        4.8 KB
-│
-└─src
-        cli.rs        66.7 KB
-        config.rs        40.7 KB
-        error.rs        27.4 KB
-        main.rs        10.8 KB
-        output.rs        25.1 KB
-        render.rs        115.6 KB
-        scan.rs        92.2 KB
-```
-
-### `/S`: Show File Size (Bytes)
-
-**Function:** Displays file size in bytes, can be combined with `/HR` for human-readable format.
-
-**Syntax:**
-
-```powershell
-treepp (--size | -s | /S) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore        1698
-│  Cargo.lock        19029
-│  Cargo.toml        1028
-│  LICENSE        35821
-│  OPTIONS-zh.md        19048
-│  OPTIONS.md        18812
-│  README-zh.md        4487
-│  README.md        4915
-│
-└─src
-        cli.rs        68292
-        config.rs        41695
-        error.rs        28022
-        main.rs        11041
-        output.rs        25693
-        render.rs        118425
-        scan.rs        94446
-```
-
-### `/NI`: No Tree Connector Lines
-
-**Function:** Uses plain space indentation instead of tree symbols (2 spaces per level).
-
-**Syntax:**
-
-```powershell
-treepp (--no-indent | -i | /NI) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /ni
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-.gitignore
-Cargo.lock
-Cargo.toml
-LICENSE
-OPTIONS-zh.md
-OPTIONS.md
-README-zh.md
-README.md
-src
-  cli.rs
-  config.rs
-  error.rs
-  main.rs
-  output.rs
-  render.rs
-  scan.rs
-```
-
-### `/R`: Reverse Sort Order
-
-**Function:** Reverses the current sort order.
-
-**Syntax:**
-
-```powershell
-treepp (--reverse | -r | /R) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /r
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  README.md
-│  README-zh.md
-│  OPTIONS.md
-│  OPTIONS-zh.md
-│  LICENSE
-│  Cargo.toml
-│  Cargo.lock
-│  .gitignore
-│
-└─src
-        scan.rs
-        render.rs
-        output.rs
-        main.rs
-        error.rs
-        config.rs
-        cli.rs
-```
-
-# `/AL`: Display Hidden Files
-
-**Function:** Displays files and directories with the Windows hidden attribute. By default, `tree++` ignores files and directories that have the hidden attribute set.
-
-**Syntax:**
-
-```powershell
-treepp (--all | -k | /AL) [<PATH>]
-```
-
-**Example (using a typical presentation example):**
-
-```powershell
-PS D:\Demo> treepp /al /f
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:\Presentation Example
-    tree++Introduction.pptx
-    ~$tree++Introduction.pptx
-```
-
-### `/DT`: Show Last Modified Date
-
-**Function:** Appends last modification time for files/directories in `YYYY-MM-DD HH:MM:SS` format (local timezone).
-
-**Syntax:**
-
-```powershell
-treepp (--date | -d | /DT) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /dt
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore        2026-01-09 14:33:52
-│  Cargo.lock        2026-01-06 15:23:37
-│  Cargo.toml        2026-01-06 15:23:31
-│  LICENSE        2025-12-09 15:04:28
-│  OPTIONS-zh.md        2026-01-12 16:42:14
-│  OPTIONS.md        2026-01-09 14:45:31
-│  README-zh.md        2026-01-12 14:27:31
-│  README.md        2026-01-12 14:28:12
-│
-└─src        2026-01-12 16:37:36
-        cli.rs        2026-01-08 14:24:42
-        config.rs        2026-01-12 09:34:42
-        error.rs        2026-01-08 14:19:05
-        main.rs        2026-01-12 16:28:17
-        output.rs        2026-01-08 14:22:43
-        render.rs        2026-01-12 16:24:44
-        scan.rs        2026-01-12 16:37:36
-```
-
-### `/X`: Exclude Pattern
-
-**Function:** Ignores files or directories matching the pattern. Supports wildcards `*` and `?`. Can be specified multiple times to exclude multiple patterns.
-
-**Syntax:**
-
-```powershell
-treepp (--exclude | -I | /X) <PATTERN> [<PATH>]
-```
-
-**Example (exclude `*.md`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /x *.md
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-**Example (exclude multiple patterns):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /x *.md /x LICENSE
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-### `/L`: Limit Recursion Depth
-
-**Function:** Specifies maximum recursion level. `0` shows only the root directory itself, `1` shows root and its direct children.
-
-**Syntax:**
-
-```powershell
-treepp (--level | -L | /L) <LEVEL> [<PATH>]
-```
-
-**Example (show only 1 level):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /l 1
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-```
-
-### `/M`: Include Only Matching Files
-
-**Function:** Retains only file entries matching the pattern (directories always shown to maintain structure). Supports wildcards. Can be specified multiple times.
-
-**Syntax:**
-
-```powershell
-treepp (--include | -m | /M) <PATTERN> [<PATH>]
-```
-
-**Example (show only `*.rs`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /m *rs
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-### `/DU`: Show Cumulative Directory Size
-
-**Function:** Calculates cumulative disk usage for each directory (recursively sums all child file sizes). Often used with `/HR`. Enabling this option automatically enables `/S`.
-
-> **Note:** This option requires batch processing mode (`/B`) because it needs a complete tree scan to calculate cumulative sizes.
-
-**Syntax:**
-
-```powershell
-treepp (--disk-usage | -u | /DU) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /b /du /hr
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-└─src        378.5 KB
-```
-
-### `/RP`: Show Summary Report
-
-**Function:** Appends statistical summary at the end of output, including directory count, file count (if `/F` enabled), and scan duration.
-
-**Syntax:**
-
-```powershell
-treepp (--report | -e | /RP) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /rp
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-1 directory, 15 files in 0.002s
-```
-
-### `/NB`: No Windows Banner
-
-**Function:** Omits Windows native `tree` volume information and serial number output (first two lines).
-
-**Syntax:**
-
-```powershell
-treepp (--no-win-banner | -N | /NB) [<PATH>]
-```
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /nb
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-> **Performance Tip:** Banner information is obtained by executing the native `tree` command in the `X:\__tree++__` directory. Enabling this option is recommended for performance-sensitive scenarios.
-
-### `/SI`: Silent Terminal Output
-
-**Function:** Prevents writing results to standard output.
-
-> **Restriction:** Must be used with `/O`, otherwise an error will occur. Using silent mode alone is meaningless (produces no output).
-
-**Syntax:**
-
-```powershell
-treepp (--silent | -l | /SI) [<PATH>]
-```
-
-**Example (`/F /O tree.txt /SI`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /o tree.txt /si
-```
-
-### `/O`: Output to File
-
-**Function:** Persists results to a file. Supported formats are determined by file extension. By default, still outputs to console; use `/SI` for silent mode.
-
-**Syntax:**
-
-```powershell
-treepp (--output | -o | /O) <FILE> [<PATH>]
-```
-
-**Supported Extensions:**
-
-| Extension      | Format     | Requires `/B` |
-|----------------|------------|---------------|
-| `.txt`         | Plain text | No            |
-| `.json`        | JSON       | Yes           |
-| `.yml` `.yaml` | YAML       | Yes           |
-| `.toml`        | TOML       | Yes           |
-
-> **Note:** Structured output formats (JSON/YAML/TOML) require batch processing mode (`/B`).
-
-**Example (TXT format, no `/B` needed):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /o tree.txt
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│  tree.txt
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-
-
-Output written to: tree.txt
-```
-
-**Example (JSON format, requires `/B`):**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /b /f /o tree.json
-{
-  ".gitignore": {},
-  "Cargo.lock": {},
-  "Cargo.toml": {},
-  "LICENSE": {},
-  "OPTIONS-zh.md": {},
-  "OPTIONS.md": {},
-  "README-zh.md": {},
-  "README.md": {},
-  "src": {
-    "cli.rs": {},
-    "config.rs": {},
-    "error.rs": {},
-    "main.rs": {},
-    "output.rs": {},
-    "render.rs": {},
-    "scan.rs": {}
-  },
-  "tree.txt": {}
-}
-output: tree.json
-```
-
-### `/T`: Number of Scan Threads
-
-**Function:** Specifies the number of scanning threads. Value must be a positive integer.
-
-> **Restriction:** This option requires batch processing mode (`/B`).
-
-**Syntax:**
-
-```powershell
-treepp (--thread | -t | /T) <N> [<PATH>]
-```
-
-**Default Value:** 8
-
-**Example:**
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /b /f /t 16
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│  tree.json
-│  tree.txt
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-### `/G`: Respect `.gitignore`
-
-**Function:** Parses `.gitignore` files in each directory level and automatically ignores matching entries. Supports rule chain inheritance: subdirectories inherit parent directory rules while applying their own rules.
-
-**Syntax:**
-
-```powershell
-treepp (--gitignore | -g | /G) [<PATH>]
-```
-
-**Example:**
-
-Assuming `.gitignore` contains `target/` and `*.log`, using `/G` will ignore these entries:
-
-```powershell
-PS D:\Data\Rust\tree++> treepp /f /g
-Folder PATH listing for volume Storage
-Volume serial number is 26E9-52C1
-D:.
-│  .gitignore
-│  Cargo.lock
-│  Cargo.toml
-│  LICENSE
-│  OPTIONS-zh.md
-│  OPTIONS.md
-│  README-zh.md
-│  README.md
-│  tree.json
-│  tree.txt
-│
-└─src
-        cli.rs
-        config.rs
-        error.rs
-        main.rs
-        output.rs
-        render.rs
-        scan.rs
-```
-
-## Parameter Restrictions Summary
-
-| Parameter | Restriction Description                                                                         |
-|-----------|-------------------------------------------------------------------------------------------------|
-| `/SI`     | Must be used with `/O`                                                                          |
-| `/T`      | Value must be a positive integer (≥1) and requires `/B`                                         |
-| `/L`      | Value must be a non-negative integer (≥0)                                                       |
-| `/DU`     | Requires `/B`                                                                                   |
-| `/O`      | Extension must be `.txt`, `.json`, `.yml`, `.yaml`, or `.toml`; structured formats require `/B` |
-
-## Exit Codes
-
-| Exit Code | Meaning         |
-|-----------|-----------------|
-| 0         | Success         |
-| 1         | Parameter error |
-| 2         | Scan error      |
-| 3         | Output error    |
+## Restrictions
+
+- `/DU` requires `/B`.
+- JSON, YAML, and TOML require `/B`.
+- `/T` requires `/B` and must be greater than zero.
+- `/L` accepts zero or a positive integer.
+- `/SI` requires a real output file and conflicts with `/O -`.
+- `/AE` conflicts with `/NAE`.
+- Only `/M` and `/X` are repeatable.
+- Exactly zero or one path is accepted.
+
+## Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | Success, including completed `warn`/`ignore` scans |
+| 1 | CLI or configuration error |
+| 2 | Scan or matching failure |
+| 3 | Rendering, banner, serialization, stdout/stderr, or file-output failure |

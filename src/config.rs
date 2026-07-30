@@ -16,6 +16,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::error::CliError;
+
 // ============================================================================
 // Error Types
 // ============================================================================
@@ -118,6 +120,28 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
+    /// Parses a command-line output format value.
+    ///
+    /// Accepted values are `text`, `txt`, `json`, `yaml`, and `toml`, using
+    /// ASCII case-insensitive matching.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError::InvalidValue`] when `value` is not accepted.
+    pub fn parse_cli(value: &str) -> Result<Self, CliError> {
+        match value.to_ascii_lowercase().as_str() {
+            "text" | "txt" => Ok(Self::Txt),
+            "json" => Ok(Self::Json),
+            "yaml" => Ok(Self::Yaml),
+            "toml" => Ok(Self::Toml),
+            _ => Err(CliError::invalid_value(
+                "format",
+                value,
+                "text, txt, json, yaml, or toml",
+            )),
+        }
+    }
+
     /// Infers output format from file extension.
     ///
     /// # Arguments
@@ -183,6 +207,45 @@ impl OutputFormat {
 }
 
 // ============================================================================
+// Error Policy
+// ============================================================================
+
+/// Policy for handling recoverable scanning errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorPolicy {
+    /// Stop scanning when a recoverable error occurs.
+    Strict,
+    /// Continue scanning and report the error.
+    #[default]
+    Warn,
+    /// Continue scanning without reporting the error.
+    Ignore,
+}
+
+impl ErrorPolicy {
+    /// Parses a command-line error policy value.
+    ///
+    /// Accepted values are `strict`, `warn`, and `ignore`, using ASCII
+    /// case-insensitive matching.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError::InvalidValue`] when `value` is not accepted.
+    pub fn parse_cli(value: &str) -> Result<Self, CliError> {
+        match value.to_ascii_lowercase().as_str() {
+            "strict" => Ok(Self::Strict),
+            "warn" => Ok(Self::Warn),
+            "ignore" => Ok(Self::Ignore),
+            _ => Err(CliError::invalid_value(
+                "errors",
+                value,
+                "strict, warn, or ignore",
+            )),
+        }
+    }
+}
+
+// ============================================================================
 // Charset Mode
 // ============================================================================
 
@@ -196,8 +259,8 @@ impl OutputFormat {
 /// use treepp::config::CharsetMode;
 ///
 /// let unicode = CharsetMode::Unicode;
-/// assert_eq!(unicode.branch(), "├─");
-/// assert_eq!(unicode.last_branch(), "└─");
+/// assert_eq!(unicode.branch(), "├───");
+/// assert_eq!(unicode.last_branch(), "└───");
 ///
 /// let ascii = CharsetMode::Ascii;
 /// assert_eq!(ascii.branch(), "+---");
@@ -224,13 +287,13 @@ impl CharsetMode {
     /// ```
     /// use treepp::config::CharsetMode;
     ///
-    /// assert_eq!(CharsetMode::Unicode.branch(), "├─");
+    /// assert_eq!(CharsetMode::Unicode.branch(), "├───");
     /// assert_eq!(CharsetMode::Ascii.branch(), "+---");
     /// ```
     #[must_use]
     pub const fn branch(&self) -> &'static str {
         match self {
-            Self::Unicode => "├─",
+            Self::Unicode => "├───",
             Self::Ascii => "+---",
         }
     }
@@ -246,13 +309,13 @@ impl CharsetMode {
     /// ```
     /// use treepp::config::CharsetMode;
     ///
-    /// assert_eq!(CharsetMode::Unicode.last_branch(), "└─");
+    /// assert_eq!(CharsetMode::Unicode.last_branch(), "└───");
     /// assert_eq!(CharsetMode::Ascii.last_branch(), "\\---");
     /// ```
     #[must_use]
     pub const fn last_branch(&self) -> &'static str {
         match self {
-            Self::Unicode => "└─",
+            Self::Unicode => "└───",
             Self::Ascii => "\\---",
         }
     }
@@ -268,13 +331,13 @@ impl CharsetMode {
     /// ```
     /// use treepp::config::CharsetMode;
     ///
-    /// assert_eq!(CharsetMode::Unicode.vertical(), "│  ");
+    /// assert_eq!(CharsetMode::Unicode.vertical(), "│   ");
     /// assert_eq!(CharsetMode::Ascii.vertical(), "|   ");
     /// ```
     #[must_use]
     pub const fn vertical(&self) -> &'static str {
         match self {
-            Self::Unicode => "│  ",
+            Self::Unicode => "│   ",
             Self::Ascii => "|   ",
         }
     }
@@ -290,13 +353,13 @@ impl CharsetMode {
     /// ```
     /// use treepp::config::CharsetMode;
     ///
-    /// assert_eq!(CharsetMode::Unicode.indent(), "   ");
+    /// assert_eq!(CharsetMode::Unicode.indent(), "    ");
     /// assert_eq!(CharsetMode::Ascii.indent(), "    ");
     /// ```
     #[must_use]
     pub const fn indent(&self) -> &'static str {
         match self {
-            Self::Unicode => "   ",
+            Self::Unicode => "    ",
             Self::Ascii => "    ",
         }
     }
@@ -338,13 +401,14 @@ pub enum PathMode {
 /// # Examples
 ///
 /// ```
-/// use treepp::config::ScanOptions;
+/// use treepp::config::{ErrorPolicy, ScanOptions};
 ///
 /// let opts = ScanOptions::default();
 /// assert_eq!(opts.max_depth, None);
 /// assert!(!opts.show_files);
-/// assert_eq!(opts.thread_count.get(), 32);
-/// assert!(opts.auto_exclude);
+/// assert!((1..=8).contains(&opts.thread_count.get()));
+/// assert!(!opts.auto_exclude);
+/// assert_eq!(opts.error_policy, ErrorPolicy::Warn);
 /// assert!(!opts.respect_gitignore);
 /// assert!(!opts.show_hidden);
 /// ```
@@ -360,12 +424,18 @@ pub struct ScanOptions {
     pub respect_gitignore: bool,
     /// Whether to exclude common generated/cache directories by name.
     pub auto_exclude: bool,
+    /// Policy for handling recoverable scanning errors.
+    pub error_policy: ErrorPolicy,
     /// Whether to show hidden files (Windows hidden attribute).
     pub show_hidden: bool,
 }
 
+fn bounded_default_threads(available: NonZeroUsize) -> usize {
+    available.get().min(8)
+}
+
 impl Default for ScanOptions {
-    /// Creates default scan options with 32 threads and no file display.
+    /// Creates default scan options with bounded available threads and no file display.
     ///
     /// # Examples
     ///
@@ -373,16 +443,20 @@ impl Default for ScanOptions {
     /// use treepp::config::ScanOptions;
     ///
     /// let opts = ScanOptions::default();
-    /// assert_eq!(opts.thread_count.get(), 32);
+    /// assert!((1..=8).contains(&opts.thread_count.get()));
     /// assert!(!opts.show_hidden);
     /// ```
     fn default() -> Self {
         Self {
             max_depth: None,
             show_files: false,
-            thread_count: NonZeroUsize::new(32).expect("32 is non-zero"),
+            thread_count: NonZeroUsize::new(
+                std::thread::available_parallelism().map_or(1, bounded_default_threads),
+            )
+            .expect("bounded available parallelism is non-zero"),
             respect_gitignore: false,
-            auto_exclude: true,
+            auto_exclude: false,
+            error_policy: ErrorPolicy::Warn,
             show_hidden: false,
         }
     }
@@ -459,14 +533,20 @@ pub struct RenderOptions {
 ///
 /// let opts = OutputOptions::default();
 /// assert!(opts.output_path.is_none());
+/// assert!(!opts.output_path_explicit);
+/// assert!(!opts.format_explicit);
 /// assert!(!opts.silent);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OutputOptions {
     /// Output file path (`None` means terminal output only).
     pub output_path: Option<PathBuf>,
+    /// Whether an output destination was explicitly provided.
+    pub output_path_explicit: bool,
     /// Output format (inferred from `output_path` extension, or default `Txt`).
     pub format: OutputFormat,
+    /// Whether the output format was explicitly provided.
+    pub format_explicit: bool,
     /// Whether to suppress terminal output.
     pub silent: bool,
 }
@@ -602,7 +682,6 @@ impl Config {
     /// Returns `ConfigError` if:
     /// - Options have irreconcilable conflicts
     /// - Root path does not exist or is not a directory
-    /// - Output path extension is unrecognized
     ///
     /// # Examples
     ///
@@ -620,13 +699,13 @@ impl Config {
     ///
     /// ```
     /// use std::path::PathBuf;
-    /// use treepp::config::{Config, ConfigError};
+    /// use treepp::config::{Config, OutputFormat};
     ///
     /// let mut config = Config::default();
     /// config.output.output_path = Some(PathBuf::from("result.xyz"));
     ///
-    /// let err = config.validate().unwrap_err();
-    /// assert!(matches!(err, ConfigError::UnknownOutputFormat { .. }));
+    /// let validated = config.validate().unwrap();
+    /// assert_eq!(validated.output.format, OutputFormat::Txt);
     /// ```
     pub fn validate(mut self) -> ConfigResult<Self> {
         self.validate_and_canonicalize_root_path()?;
@@ -734,24 +813,36 @@ impl Config {
     }
 
     fn infer_output_format(&mut self) -> ConfigResult<()> {
-        if let Some(ref path) = self.output.output_path {
-            if let Some(format) = OutputFormat::from_extension(path) {
-                self.output.format = format;
-            } else {
-                return Err(ConfigError::UnknownOutputFormat { path: path.clone() });
-            }
+        if self.output.format_explicit {
+            return Ok(());
         }
+
+        self.output.format = self
+            .output
+            .output_path
+            .as_deref()
+            .and_then(OutputFormat::from_extension)
+            .unwrap_or(OutputFormat::Txt);
         Ok(())
     }
 
     fn check_conflicts(&self) -> ConfigResult<()> {
         if self.output.silent && self.output.output_path.is_none() {
+            let (opt_b, reason) = if self.output.output_path_explicit {
+                (
+                    "--output -",
+                    "Silent mode requires a real output file and conflicts with explicit stdout.",
+                )
+            } else {
+                (
+                    "(no --output)",
+                    "Silent mode requires an output file; otherwise no output will be produced.",
+                )
+            };
             return Err(ConfigError::ConflictingOptions {
                 opt_a: "--silent".to_string(),
-                opt_b: "(no --output)".to_string(),
-                reason:
-                    "Silent mode requires an output file; otherwise no output will be produced."
-                        .to_string(),
+                opt_b: opt_b.to_string(),
+                reason: reason.to_string(),
             });
         }
 
@@ -763,21 +854,23 @@ impl Config {
             });
         }
 
-        if self.output.output_path.is_some() {
-            let format = &self.output.format;
-            let requires_batch = matches!(
-                format,
-                OutputFormat::Json | OutputFormat::Yaml | OutputFormat::Toml
-            );
-            if requires_batch && !self.batch_mode {
-                return Err(ConfigError::ConflictingOptions {
-                    opt_a: format!("--output (format: {:?})", format),
-                    opt_b: "(no --batch)".to_string(),
-                    reason:
-                        "Structured output formats (JSON/YAML/TOML) require batch mode (--batch)."
-                            .to_string(),
-                });
-            }
+        let format = &self.output.format;
+        let requires_batch = matches!(
+            format,
+            OutputFormat::Json | OutputFormat::Yaml | OutputFormat::Toml
+        );
+        if requires_batch && !self.batch_mode {
+            let opt_a = if self.output.format_explicit {
+                format!("--format {:?}", format)
+            } else {
+                format!("--output (format: {:?})", format)
+            };
+            return Err(ConfigError::ConflictingOptions {
+                opt_a,
+                opt_b: "(no --batch)".to_string(),
+                reason: "Structured output formats (JSON/YAML/TOML) require batch mode (--batch)."
+                    .to_string(),
+            });
         }
 
         Ok(())
@@ -801,6 +894,31 @@ impl Config {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn default_threads_are_bounded_by_available_parallelism() {
+        assert_eq!(bounded_default_threads(NonZeroUsize::new(1).unwrap()), 1);
+        assert_eq!(bounded_default_threads(NonZeroUsize::new(6).unwrap()), 6);
+        assert_eq!(bounded_default_threads(NonZeroUsize::new(64).unwrap()), 8);
+    }
+
+    #[test]
+    fn default_scan_options_preserve_native_contents() {
+        let options = ScanOptions::default();
+        assert!(!options.auto_exclude);
+        assert_eq!(options.error_policy, ErrorPolicy::Warn);
+    }
+
+    #[test]
+    fn output_format_and_error_policy_values_are_case_insensitive() {
+        assert_eq!(OutputFormat::parse_cli("JSON").unwrap(), OutputFormat::Json);
+        assert_eq!(
+            ErrorPolicy::parse_cli("Strict").unwrap(),
+            ErrorPolicy::Strict
+        );
+        assert!(OutputFormat::parse_cli("xml").is_err());
+        assert!(ErrorPolicy::parse_cli("quiet").is_err());
+    }
 
     mod output_format_tests {
         use super::*;
@@ -914,10 +1032,10 @@ mod tests {
         #[test]
         fn unicode_returns_unicode_symbols() {
             let mode = CharsetMode::Unicode;
-            assert_eq!(mode.branch(), "├─");
-            assert_eq!(mode.last_branch(), "└─");
-            assert_eq!(mode.vertical(), "│  ");
-            assert_eq!(mode.indent(), "   ");
+            assert_eq!(mode.branch(), "├───");
+            assert_eq!(mode.last_branch(), "└───");
+            assert_eq!(mode.vertical(), "│   ");
+            assert_eq!(mode.indent(), "    ");
         }
 
         #[test]
@@ -975,9 +1093,10 @@ mod tests {
             let opts = ScanOptions::default();
             assert_eq!(opts.max_depth, None);
             assert!(!opts.show_files);
-            assert_eq!(opts.thread_count.get(), 32);
+            assert!((1..=8).contains(&opts.thread_count.get()));
             assert!(!opts.respect_gitignore);
-            assert!(opts.auto_exclude);
+            assert!(!opts.auto_exclude);
+            assert_eq!(opts.error_policy, ErrorPolicy::Warn);
         }
 
         #[test]
@@ -994,6 +1113,7 @@ mod tests {
                 thread_count: NonZeroUsize::new(4).unwrap(),
                 respect_gitignore: true,
                 auto_exclude: true,
+                error_policy: ErrorPolicy::Strict,
                 show_hidden: false,
             };
             let cloned = opts.clone();
@@ -1041,7 +1161,9 @@ mod tests {
         fn default_has_expected_values() {
             let opts = OutputOptions::default();
             assert!(opts.output_path.is_none());
+            assert!(!opts.output_path_explicit);
             assert_eq!(opts.format, OutputFormat::Txt);
+            assert!(!opts.format_explicit);
             assert!(!opts.silent);
         }
     }
@@ -1293,30 +1415,49 @@ mod tests {
         }
 
         #[test]
-        fn fails_for_unknown_extension() {
+        fn unknown_extension_falls_back_to_text() {
             let mut config = Config::default();
             config.output.output_path = Some(PathBuf::from("tree.xyz"));
-            let result = config.validate();
-            assert!(result.is_err());
-
-            let err = result.unwrap_err();
-            if let ConfigError::UnknownOutputFormat { path } = err {
-                assert_eq!(path, PathBuf::from("tree.xyz"));
-            } else {
-                panic!("Expected UnknownOutputFormat error");
-            }
+            let validated = config.validate().unwrap();
+            assert_eq!(validated.output.format, OutputFormat::Txt);
         }
 
         #[test]
-        fn fails_for_no_extension() {
+        fn missing_extension_falls_back_to_text() {
             let mut config = Config::default();
             config.output.output_path = Some(PathBuf::from("tree_output"));
-            let result = config.validate();
-            assert!(result.is_err());
-            assert!(matches!(
-                result.unwrap_err(),
-                ConfigError::UnknownOutputFormat { .. }
-            ));
+            let validated = config.validate().unwrap();
+            assert_eq!(validated.output.format, OutputFormat::Txt);
+        }
+
+        #[test]
+        fn explicit_format_wins_over_output_extension() {
+            let mut config = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
+            config.output.output_path = Some(PathBuf::from("tree.txt"));
+            config.output.output_path_explicit = true;
+            config.output.format = OutputFormat::Json;
+            config.output.format_explicit = true;
+
+            let validated = config.validate().unwrap();
+
+            assert_eq!(validated.output.format, OutputFormat::Json);
+        }
+
+        #[test]
+        fn explicit_text_allows_json_filename_in_streaming_mode() {
+            let mut config = Config::default();
+            config.output.output_path = Some(PathBuf::from("tree.json"));
+            config.output.output_path_explicit = true;
+            config.output.format = OutputFormat::Txt;
+            config.output.format_explicit = true;
+
+            let validated = config.validate().unwrap();
+
+            assert_eq!(validated.output.format, OutputFormat::Txt);
+            assert!(!validated.batch_mode);
         }
     }
 
@@ -1346,6 +1487,24 @@ mod tests {
             config.output.output_path = Some(PathBuf::from("tree.txt"));
             let result = config.validate();
             assert!(result.is_ok());
+        }
+
+        #[test]
+        fn fails_silent_with_explicit_stdout() {
+            let mut config = Config::default();
+            config.output.silent = true;
+            config.output.output_path = None;
+            config.output.output_path_explicit = true;
+
+            let err = config.validate().unwrap_err();
+
+            match err {
+                ConfigError::ConflictingOptions { opt_b, reason, .. } => {
+                    assert!(opt_b.contains("output") && opt_b.contains('-'));
+                    assert!(reason.contains("file"));
+                }
+                other => panic!("expected explicit stdout conflict, got {other:?}"),
+            }
         }
 
         #[test]
@@ -1382,11 +1541,25 @@ mod tests {
 
             let err = result.unwrap_err();
             if let ConfigError::ConflictingOptions { opt_a, reason, .. } = err {
-                assert!(opt_a.contains("Json") || opt_a.contains("json"));
+                assert_eq!(opt_a, "--output (format: Json)");
                 assert!(reason.contains("batch"));
             } else {
                 panic!("Expected ConflictingOptions error");
             }
+        }
+
+        #[test]
+        fn explicit_json_format_without_batch_names_format_option() {
+            let mut config = Config::default();
+            config.output.format = OutputFormat::Json;
+            config.output.format_explicit = true;
+
+            let err = config.validate().unwrap_err();
+
+            assert!(matches!(
+                err,
+                ConfigError::ConflictingOptions { opt_a, .. } if opt_a == "--format Json"
+            ));
         }
 
         #[test]
@@ -1419,6 +1592,31 @@ mod tests {
             config.output.output_path = Some(PathBuf::from("tree.json"));
             config.batch_mode = true;
             let validated = config.validate().unwrap();
+            assert_eq!(validated.output.format, OutputFormat::Json);
+        }
+
+        #[test]
+        fn structured_stdout_requires_batch_but_not_a_file() {
+            let mut streaming = Config::default();
+            streaming.output.output_path = None;
+            streaming.output.output_path_explicit = true;
+            streaming.output.format = OutputFormat::Json;
+            streaming.output.format_explicit = true;
+            assert!(matches!(
+                streaming.validate(),
+                Err(ConfigError::ConflictingOptions { .. })
+            ));
+
+            let mut batch = Config {
+                batch_mode: true,
+                ..Default::default()
+            };
+            batch.output.output_path = None;
+            batch.output.output_path_explicit = true;
+            batch.output.format = OutputFormat::Json;
+            batch.output.format_explicit = true;
+            let validated = batch.validate().unwrap();
+            assert_eq!(validated.output.output_path, None);
             assert_eq!(validated.output.format, OutputFormat::Json);
         }
 

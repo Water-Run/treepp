@@ -4,11 +4,11 @@
 //! supporting three argument styles that can be mixed freely:
 //!
 //! - Windows CMD style (`/F`), case-insensitive
-//! - Unix short argument style (`-f`), case-sensitive
+//! - Short option style (`-f`), case-sensitive
 //! - GNU long argument style (`--files`), case-sensitive
 //!
-//! After parsing, a [`Config`] struct is produced for use by subsequent scan, match, render,
-//! and output modules.
+//! After parsing, a [`Config`](crate::config::Config) struct is produced for use by subsequent
+//! scan, match, render, and output modules.
 //!
 //! # Examples
 //!
@@ -33,10 +33,14 @@
 
 use std::collections::HashSet;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-use crate::config::{CharsetMode, Config, PathMode};
+use std::os::windows::ffi::{OsStrExt as WindowsOsStrExt, OsStringExt as WindowsOsStringExt};
+
+use crate::config::{CharsetMode, Config, ErrorPolicy, OutputFormat, PathMode};
 pub(crate) use crate::error::CliError;
 
 // ============================================================================
@@ -104,15 +108,64 @@ enum ArgKind {
 ///
 /// * `canonical` - Canonical name used for duplicate detection and error messages
 /// * `kind` - Whether this argument is a flag or requires a value
-/// * `cmd_patterns` - Windows CMD style patterns (`/X`), matched case-insensitively
-/// * `short_patterns` - Unix short patterns (`-x`), matched case-sensitively
-/// * `long_patterns` - GNU long patterns (`--xxx`), matched case-sensitively
+/// * `aliases` - All accepted spellings; slash aliases are matched case-insensitively
+/// * `value_syntax` - Help display text for value-taking arguments
+/// * `description` - Help description
+/// * `default_display` - Optional dynamic default rendered in help
 struct ArgDef {
     canonical: &'static str,
     kind: ArgKind,
-    cmd_patterns: &'static [&'static str],
-    short_patterns: &'static [&'static str],
-    long_patterns: &'static [&'static str],
+    aliases: &'static [&'static str],
+    value_syntax: Option<&'static str>,
+    description: &'static str,
+    default_display: DefaultDisplay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefaultDisplay {
+    None,
+    ThreadCount,
+    OutputFormat,
+    ErrorPolicy,
+    AutoExclude,
+}
+
+impl ArgDef {
+    const fn flag(
+        canonical: &'static str,
+        aliases: &'static [&'static str],
+        description: &'static str,
+    ) -> Self {
+        Self {
+            canonical,
+            kind: ArgKind::Flag,
+            aliases,
+            value_syntax: None,
+            description,
+            default_display: DefaultDisplay::None,
+        }
+    }
+
+    const fn value(
+        canonical: &'static str,
+        aliases: &'static [&'static str],
+        value_syntax: &'static str,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            canonical,
+            kind: ArgKind::Value,
+            aliases,
+            value_syntax: Some(value_syntax),
+            description,
+            default_display: DefaultDisplay::None,
+        }
+    }
+
+    const fn with_default(mut self, default_display: DefaultDisplay) -> Self {
+        self.default_display = default_display;
+        self
+    }
 }
 
 /// All supported argument definitions.
@@ -120,173 +173,137 @@ struct ArgDef {
 /// Arguments are organized by category for maintainability.
 const ARG_DEFINITIONS: &[ArgDef] = &[
     // Information display
-    ArgDef {
-        canonical: "help",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/?"],
-        short_patterns: &["-h"],
-        long_patterns: &["--help"],
-    },
-    ArgDef {
-        canonical: "version",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/V"],
-        short_patterns: &["-v"],
-        long_patterns: &["--version"],
-    },
+    ArgDef::flag("help", &["--help", "-h", "/?"], "Show help information"),
+    ArgDef::flag(
+        "version",
+        &["--version", "-v", "/V"],
+        "Show version information",
+    ),
     // Display content
-    ArgDef {
-        canonical: "files",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/F"],
-        short_patterns: &["-f"],
-        long_patterns: &["--files"],
-    },
-    ArgDef {
-        canonical: "full-path",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/FP"],
-        short_patterns: &["-p"],
-        long_patterns: &["--full-path"],
-    },
-    ArgDef {
-        canonical: "size",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/S"],
-        short_patterns: &["-s"],
-        long_patterns: &["--size"],
-    },
-    ArgDef {
-        canonical: "human-readable",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/HR"],
-        short_patterns: &["-H"],
-        long_patterns: &["--human-readable"],
-    },
-    ArgDef {
-        canonical: "date",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/DT"],
-        short_patterns: &["-d"],
-        long_patterns: &["--date"],
-    },
-    ArgDef {
-        canonical: "disk-usage",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/DU"],
-        short_patterns: &["-u"],
-        long_patterns: &["--disk-usage"],
-    },
+    ArgDef::flag("files", &["--files", "-f", "/F"], "Show files"),
+    ArgDef::flag(
+        "full-path",
+        &["--full-path", "-p", "/FP"],
+        "Show full paths",
+    ),
+    ArgDef::flag("size", &["--size", "-s", "/S"], "Show file size in bytes"),
+    ArgDef::flag(
+        "human-readable",
+        &["--human-readable", "-H", "/HR"],
+        "Show human-readable file sizes",
+    ),
+    ArgDef::flag("date", &["--date", "-d", "/DT"], "Show last modified date"),
+    ArgDef::flag(
+        "disk-usage",
+        &["--disk-usage", "-u", "/DU"],
+        "Show cumulative directory sizes (batch mode required)",
+    ),
     // Rendering style
-    ArgDef {
-        canonical: "ascii",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/A"],
-        short_patterns: &["-a"],
-        long_patterns: &["--ascii"],
-    },
-    ArgDef {
-        canonical: "no-indent",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/NI"],
-        short_patterns: &["-i"],
-        long_patterns: &["--no-indent"],
-    },
-    ArgDef {
-        canonical: "reverse",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/R"],
-        short_patterns: &["-r"],
-        long_patterns: &["--reverse"],
-    },
+    ArgDef::flag(
+        "ascii",
+        &["--ascii", "-a", "/A"],
+        "Draw the tree using ASCII characters",
+    ),
+    ArgDef::flag(
+        "no-indent",
+        &["--no-indent", "-i", "/NI"],
+        "Do not display tree connector lines",
+    ),
+    ArgDef::flag(
+        "reverse",
+        &["--reverse", "-r", "/R"],
+        "Sort in reverse order",
+    ),
     // Filtering
-    ArgDef {
-        canonical: "level",
-        kind: ArgKind::Value,
-        cmd_patterns: &["/L"],
-        short_patterns: &["-L"],
-        long_patterns: &["--level"],
-    },
-    ArgDef {
-        canonical: "include",
-        kind: ArgKind::Value,
-        cmd_patterns: &["/M"],
-        short_patterns: &["-m"],
-        long_patterns: &["--include"],
-    },
-    ArgDef {
-        canonical: "exclude",
-        kind: ArgKind::Value,
-        cmd_patterns: &["/X"],
-        short_patterns: &["-I"],
-        long_patterns: &["--exclude"],
-    },
-    ArgDef {
-        canonical: "gitignore",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/G"],
-        short_patterns: &["-g"],
-        long_patterns: &["--gitignore"],
-    },
-    ArgDef {
-        canonical: "no-auto-exclude",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/NAE"],
-        short_patterns: &[],
-        long_patterns: &["--no-auto-exclude"],
-    },
-    ArgDef {
-        canonical: "all",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/AL"],
-        short_patterns: &["-k"],
-        long_patterns: &["--all"],
-    },
+    ArgDef::value(
+        "level",
+        &["--level", "-L", "/L"],
+        "<N>",
+        "Limit recursion depth",
+    ),
+    ArgDef::value(
+        "include",
+        &["--include", "-m", "/M"],
+        "<PATTERN>",
+        "Show only files matching the pattern",
+    ),
+    ArgDef::value(
+        "exclude",
+        &["--exclude", "-I", "/X"],
+        "<PATTERN>",
+        "Exclude files matching the pattern",
+    ),
+    ArgDef::flag(
+        "gitignore",
+        &["--gitignore", "-g", "/G"],
+        "Respect .gitignore",
+    ),
+    ArgDef::flag(
+        "auto-exclude",
+        &["--auto-exclude", "/AE"],
+        "Enable developer-directory exclusions",
+    )
+    .with_default(DefaultDisplay::AutoExclude),
+    ArgDef::flag(
+        "no-auto-exclude",
+        &["--no-auto-exclude", "/NAE"],
+        "Disable developer-directory exclusions",
+    ),
+    ArgDef::flag(
+        "all",
+        &["--all", "-k", "/AL"],
+        "Show hidden files (Windows hidden attribute)",
+    ),
     // Output control
-    ArgDef {
-        canonical: "report",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/RP"],
-        short_patterns: &["-e"],
-        long_patterns: &["--report"],
-    },
-    ArgDef {
-        canonical: "no-win-banner",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/NB"],
-        short_patterns: &["-N"],
-        long_patterns: &["--no-win-banner"],
-    },
-    ArgDef {
-        canonical: "silent",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/SI"],
-        short_patterns: &["-l"],
-        long_patterns: &["--silent"],
-    },
-    ArgDef {
-        canonical: "output",
-        kind: ArgKind::Value,
-        cmd_patterns: &["/O"],
-        short_patterns: &["-o"],
-        long_patterns: &["--output"],
-    },
+    ArgDef::flag(
+        "report",
+        &["--report", "-e", "/RP"],
+        "Show summary statistics at the end",
+    ),
+    ArgDef::flag(
+        "no-win-banner",
+        &["--no-win-banner", "-N", "/NB"],
+        "Do not show the Windows native tree banner/header",
+    ),
+    ArgDef::flag(
+        "silent",
+        &["--silent", "-l", "/SI"],
+        "Suppress stdout (a real output file is required)",
+    ),
+    ArgDef::value(
+        "output",
+        &["--output", "-o", "/O"],
+        "<FILE|->",
+        "Write to a file, or '-' for stdout",
+    ),
+    ArgDef::value(
+        "format",
+        &["--format", "/FMT"],
+        "<text|json|yaml|toml>",
+        "Select output format",
+    )
+    .with_default(DefaultDisplay::OutputFormat),
+    ArgDef::value(
+        "errors",
+        &["--errors", "-E", "/ERR"],
+        "<warn|strict|ignore>",
+        "Select scan error policy",
+    )
+    .with_default(DefaultDisplay::ErrorPolicy),
     // Mode
-    ArgDef {
-        canonical: "batch",
-        kind: ArgKind::Flag,
-        cmd_patterns: &["/B"],
-        short_patterns: &["-b"],
-        long_patterns: &["--batch"],
-    },
+    ArgDef::flag(
+        "batch",
+        &["--batch", "-b", "/B"],
+        "Use batch processing mode",
+    ),
     // Performance
-    ArgDef {
-        canonical: "thread",
-        kind: ArgKind::Value,
-        cmd_patterns: &["/T"],
-        short_patterns: &["-t"],
-        long_patterns: &["--thread"],
-    },
+    ArgDef::value(
+        "thread",
+        &["--thread", "-t", "/T"],
+        "<N>",
+        "Number of scanning threads (batch mode required)",
+    )
+    .with_default(DefaultDisplay::ThreadCount),
 ];
 
 /// Arguments that can be specified multiple times.
@@ -301,7 +318,7 @@ const ACCUMULATIVE_OPTIONS: &[&str] = &["include", "exclude"];
 /// Contains the matched definition and optionally the parsed value.
 struct MatchedArg {
     definition: &'static ArgDef,
-    value: Option<String>,
+    value: Option<OsString>,
 }
 
 // ============================================================================
@@ -312,7 +329,7 @@ struct MatchedArg {
 ///
 /// Supports three argument styles that can be mixed freely:
 /// - Windows CMD style (`/F`), case-insensitive
-/// - Unix short argument style (`-f`), case-sensitive
+/// - Short option style (`-f`), case-sensitive
 /// - GNU long argument style (`--files`), case-sensitive
 ///
 /// # Path Position Rules
@@ -331,7 +348,7 @@ struct MatchedArg {
 /// let parser = CliParser::new(vec!["/F".to_string(), "--ascii".to_string()]);
 /// ```
 pub struct CliParser {
-    args: Vec<String>,
+    args: Vec<OsString>,
     position: usize,
     seen_canonical_names: HashSet<String>,
     thread_explicitly_set: bool,
@@ -357,8 +374,17 @@ impl CliParser {
     /// ```
     #[must_use]
     pub fn new(args: Vec<String>) -> Self {
+        Self::from_args_os(args.into_iter().map(OsString::from))
+    }
+
+    /// Creates a parser from raw operating-system argument strings.
+    ///
+    /// Paths and output destinations are retained losslessly as [`OsString`]
+    /// values. The program name must not be included.
+    #[must_use]
+    pub fn from_args_os(args: impl IntoIterator<Item = OsString>) -> Self {
         Self {
-            args,
+            args: args.into_iter().collect(),
             position: 0,
             seen_canonical_names: HashSet::new(),
             thread_explicitly_set: false,
@@ -383,8 +409,7 @@ impl CliParser {
     /// ```
     #[must_use]
     pub fn from_env() -> Self {
-        let args: Vec<String> = env::args().skip(1).collect();
-        Self::new(args)
+        Self::from_args_os(env::args_os().skip(1))
     }
 
     /// Parses command-line arguments.
@@ -427,17 +452,28 @@ impl CliParser {
     /// ```
     pub fn parse(mut self) -> Result<ParseResult, CliError> {
         let mut config = Config::default();
-        let mut collected_paths: Vec<String> = Vec::new();
+        let mut collected_paths: Vec<OsString> = Vec::new();
+        let mut options_ended = false;
 
         while self.position < self.args.len() {
             let current_arg = self.args[self.position].clone();
 
-            if Self::is_option_like(&current_arg) {
-                let matched = self.try_match_argument(&current_arg)?;
+            if !options_ended && current_arg == OsStr::new("--") {
+                options_ended = true;
+                self.position += 1;
+                continue;
+            }
+
+            if options_ended {
+                collected_paths.push(current_arg);
+            } else if Self::is_option_like_os(&current_arg) {
+                let matched = self.try_match_os_argument(&current_arg)?;
 
                 if !ACCUMULATIVE_OPTIONS.contains(&matched.definition.canonical) {
                     self.register_canonical_name(matched.definition.canonical)?;
                 }
+
+                self.check_auto_exclude_conflict()?;
 
                 self.apply_to_config(&mut config, &matched)?;
 
@@ -494,6 +530,60 @@ impl CliParser {
         arg.starts_with('-') || arg.starts_with('/')
     }
 
+    fn is_option_like_os(arg: &OsStr) -> bool {
+        arg.to_str().map_or_else(
+            || matches!(arg.as_encoded_bytes().first(), Some(b'-' | b'/')),
+            Self::is_option_like,
+        )
+    }
+
+    fn try_match_os_argument(&mut self, arg: &OsStr) -> Result<MatchedArg, CliError> {
+        if let Some((option, value)) = Self::split_gnu_long_value(arg) {
+            for definition in ARG_DEFINITIONS {
+                if definition.kind == ArgKind::Value
+                    && definition
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.starts_with("--") && *alias == option)
+                {
+                    return Ok(MatchedArg {
+                        definition,
+                        value: Some(value),
+                    });
+                }
+            }
+
+            return Err(CliError::UnknownOption {
+                option: arg
+                    .to_str()
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| format!("{arg:?}")),
+            });
+        }
+
+        let arg = arg.to_str().ok_or_else(|| CliError::UnknownOption {
+            option: format!("{arg:?}"),
+        })?;
+        self.try_match_argument(arg)
+    }
+
+    fn split_gnu_long_value(arg: &OsStr) -> Option<(String, OsString)> {
+        let wide: Vec<u16> = WindowsOsStrExt::encode_wide(arg).collect();
+        if !wide.starts_with(&[u16::from(b'-'), u16::from(b'-')]) {
+            return None;
+        }
+
+        let equals = wide.iter().position(|unit| *unit == u16::from(b'='))?;
+        let option = wide.get(..equals)?;
+        if !option.iter().all(|unit| *unit <= 0x7f) {
+            return None;
+        }
+
+        let option = String::from_utf16(option).ok()?;
+        let value = <OsString as WindowsOsStringExt>::from_wide(&wide[equals + 1..]);
+        Some((option, value))
+    }
+
     /// Attempts to match an argument to a known definition.
     ///
     /// Iterates through all argument definitions and attempts to match.
@@ -519,7 +609,7 @@ impl CliParser {
 
     /// Attempts to match an argument against a specific definition.
     ///
-    /// Checks all three styles: CMD (case-insensitive), Unix short, and GNU long (both case-sensitive).
+    /// Checks all three styles: CMD (case-insensitive), short options, and GNU long (both case-sensitive).
     ///
     /// # Arguments
     ///
@@ -536,43 +626,18 @@ impl CliParser {
         arg: &str,
         def: &'static ArgDef,
     ) -> Result<Option<MatchedArg>, CliError> {
-        let arg_upper = arg.to_uppercase();
+        for alias in def.aliases {
+            let matches = if alias.starts_with('/') {
+                arg.eq_ignore_ascii_case(alias)
+            } else {
+                arg == *alias
+            };
 
-        for pattern in def.cmd_patterns {
-            if arg_upper == pattern.to_uppercase() {
+            if matches {
                 let value = self.consume_value_if_required(def, arg)?;
                 return Ok(Some(MatchedArg {
                     definition: def,
                     value,
-                }));
-            }
-        }
-
-        for pattern in def.short_patterns {
-            if arg == *pattern {
-                let value = self.consume_value_if_required(def, arg)?;
-                return Ok(Some(MatchedArg {
-                    definition: def,
-                    value,
-                }));
-            }
-        }
-
-        for pattern in def.long_patterns {
-            if arg == *pattern {
-                let value = self.consume_value_if_required(def, arg)?;
-                return Ok(Some(MatchedArg {
-                    definition: def,
-                    value,
-                }));
-            }
-
-            let equals_prefix = format!("{pattern}=");
-            if arg.starts_with(&equals_prefix) && def.kind == ArgKind::Value {
-                let value = arg[equals_prefix.len()..].to_string();
-                return Ok(Some(MatchedArg {
-                    definition: def,
-                    value: Some(value),
                 }));
             }
         }
@@ -599,7 +664,7 @@ impl CliParser {
         &mut self,
         def: &ArgDef,
         arg: &str,
-    ) -> Result<Option<String>, CliError> {
+    ) -> Result<Option<OsString>, CliError> {
         if def.kind == ArgKind::Flag {
             return Ok(None);
         }
@@ -611,15 +676,8 @@ impl CliParser {
             });
         }
 
-        let next_arg = &self.args[next_position];
-        if Self::is_option_like(next_arg) {
-            return Err(CliError::MissingValue {
-                option: arg.to_string(),
-            });
-        }
-
         self.position += 1;
-        Ok(Some(next_arg.clone()))
+        Ok(Some(self.args[next_position].clone()))
     }
 
     /// Registers a canonical name and checks for duplicates.
@@ -636,6 +694,18 @@ impl CliParser {
         if !self.seen_canonical_names.insert(canonical.to_string()) {
             return Err(CliError::DuplicateOption {
                 option: canonical.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn check_auto_exclude_conflict(&self) -> Result<(), CliError> {
+        if self.seen_canonical_names.contains("auto-exclude")
+            && self.seen_canonical_names.contains("no-auto-exclude")
+        {
+            return Err(CliError::ConflictingOptions {
+                opt_a: "--auto-exclude".to_string(),
+                opt_b: "--no-auto-exclude".to_string(),
             });
         }
         Ok(())
@@ -667,41 +737,44 @@ impl CliParser {
             "batch" => config.batch_mode = true,
             "files" => config.scan.show_files = true,
             "gitignore" => config.scan.respect_gitignore = true,
+            "auto-exclude" => config.scan.auto_exclude = true,
             "no-auto-exclude" => config.scan.auto_exclude = false,
             "all" => config.scan.show_hidden = true,
             "level" => {
-                let value = matched.value.as_ref().expect("level requires a value");
+                let value = Self::text_value(matched)?;
                 let depth: usize = value.parse().map_err(|_| CliError::InvalidValue {
                     option: canonical.to_string(),
-                    value: value.clone(),
-                    reason: "must be a positive integer".to_string(),
+                    value: value.to_string(),
+                    reason: "must be a non-negative integer".to_string(),
                 })?;
                 config.scan.max_depth = Some(depth);
             }
             "thread" => {
-                let value = matched.value.as_ref().expect("thread requires a value");
+                let value = Self::text_value(matched)?;
                 let count: usize = value.parse().map_err(|_| CliError::InvalidValue {
                     option: canonical.to_string(),
-                    value: value.clone(),
+                    value: value.to_string(),
                     reason: "must be a positive integer".to_string(),
                 })?;
                 config.scan.thread_count =
                     NonZeroUsize::new(count).ok_or_else(|| CliError::InvalidValue {
                         option: canonical.to_string(),
-                        value: value.clone(),
+                        value: value.to_string(),
                         reason: "thread count must be greater than 0".to_string(),
                     })?;
                 self.thread_explicitly_set = true;
             }
             "include" => {
-                if let Some(ref value) = matched.value {
-                    config.matching.include_patterns.push(value.clone());
-                }
+                config
+                    .matching
+                    .include_patterns
+                    .push(Self::text_value(matched)?.to_string());
             }
             "exclude" => {
-                if let Some(ref value) = matched.value {
-                    config.matching.exclude_patterns.push(value.clone());
-                }
+                config
+                    .matching
+                    .exclude_patterns
+                    .push(Self::text_value(matched)?.to_string());
             }
             "ascii" => config.render.charset = CharsetMode::Ascii,
             "full-path" => config.render.path_mode = PathMode::Full,
@@ -714,15 +787,38 @@ impl CliParser {
             "report" => config.render.show_report = true,
             "no-win-banner" => config.render.no_win_banner = true,
             "output" => {
-                if let Some(ref value) = matched.value {
+                let value = matched.value.as_ref().expect("output requires a value");
+                config.output.output_path_explicit = true;
+                if value == OsStr::new("-") {
+                    config.output.output_path = None;
+                } else {
                     config.output.output_path = Some(PathBuf::from(value));
                 }
+            }
+            "format" => {
+                config.output.format = OutputFormat::parse_cli(Self::text_value(matched)?)?;
+                config.output.format_explicit = true;
+            }
+            "errors" => {
+                config.scan.error_policy = ErrorPolicy::parse_cli(Self::text_value(matched)?)?;
             }
             "silent" => config.output.silent = true,
             _ => {}
         }
 
         Ok(())
+    }
+
+    fn text_value(matched: &MatchedArg) -> Result<&str, CliError> {
+        let value = matched
+            .value
+            .as_deref()
+            .expect("value-taking definitions always have a value");
+        value.to_str().ok_or_else(|| CliError::InvalidValue {
+            option: matched.definition.canonical.to_string(),
+            value: format!("{value:?}"),
+            reason: "must be valid Unicode text".to_string(),
+        })
     }
 
     /// Validates path arguments.
@@ -738,7 +834,7 @@ impl CliParser {
     ///
     /// * `Ok(())` - Valid paths
     /// * `Err(CliError::MultiplePaths)` - More than one path specified
-    fn validate_paths(&self, paths: &[String], config: &mut Config) -> Result<(), CliError> {
+    fn validate_paths(&self, paths: &[OsString], config: &mut Config) -> Result<(), CliError> {
         match paths.len() {
             0 => {
                 config.path_explicitly_set = false;
@@ -750,7 +846,14 @@ impl CliParser {
                 Ok(())
             }
             _ => Err(CliError::MultiplePaths {
-                paths: paths.to_vec(),
+                paths: paths
+                    .iter()
+                    .map(|path| {
+                        path.to_str()
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| format!("{path:?}"))
+                    })
+                    .collect(),
             }),
         }
     }
@@ -777,45 +880,79 @@ impl CliParser {
 /// ```
 #[must_use]
 pub fn help_text() -> &'static str {
-    r#"tree++: A much better Windows tree command.
+    static HELP_TEXT: OnceLock<String> = OnceLock::new();
+    HELP_TEXT.get_or_init(build_help_text).as_str()
+}
 
-Usage:
-  treepp [<PATH>] [<OPTIONS>...]
+fn build_help_text() -> String {
+    const PROLOGUE: &str = "tree++: A much better Windows tree command.\n\nUsage:\n  treepp [<PATH>] [<OPTIONS>...]\n\nOptions:\n";
+    const EPILOGUE: &str = "\nStructured JSON/YAML/TOML output requires --batch.\nUse -- to end option parsing; the following token is treated as the path.\n\nMore info: https://github.com/Water-Run/treepp";
 
-Options:
-  --help, -h, /?              Show help information
-  --version, -v, /V           Show version information
-  --batch, -b, /B             Use batch processing mode
-  --ascii, -a, /A             Draw the tree using ASCII characters
-  --files, -f, /F             Show files
-  --full-path, -p, /FP        Show full paths
-  --human-readable, -H, /HR   Show file sizes in human-readable format
-  --no-indent, -i, /NI        Do not display tree connector lines
-  --reverse, -r, /R           Sort in reverse order
-  --size, -s, /S              Show file size (bytes)
-  --date, -d, /DT             Show last modified date
-  --exclude, -I, /X <PATTERN> Exclude files matching the pattern
-  --level, -L, /L <N>         Limit recursion depth
-  --include, -m, /M <PATTERN> Show only files matching the pattern
-  --disk-usage, -u, /DU       Show cumulative directory sizes (requires --batch)
-  --report, -e, /RP           Show summary statistics at the end
-  --no-win-banner, -N, /NB    Do not show the Windows native tree banner/header
-  --silent, -l, /SI           Silent mode (requires --output)
-  --output, -o, /O <FILE>     Write output to a file (.txt, .json, .yml, .toml)
-                              Note: JSON/YAML/TOML formats require --batch
-  --thread, -t, /T <N>        Number of scanning threads (requires --batch, default: 32)
-  --gitignore, -g, /G         Respect .gitignore
-  --no-auto-exclude, /NAE     Disable default generated/cache directory exclusions
-  --all, -k, /AL              Show hidden files (Windows hidden attribute)
+    let defaults = Config::default();
+    let labels: Vec<String> = ARG_DEFINITIONS
+        .iter()
+        .map(|definition| {
+            let mut label = definition.aliases.join(", ");
+            if let Some(value_syntax) = definition.value_syntax {
+                label.push(' ');
+                label.push_str(value_syntax);
+            }
+            label
+        })
+        .collect();
+    let label_width = labels.iter().map(String::len).max().unwrap_or(0);
+    let mut help = String::from(PROLOGUE);
 
-More info: https://github.com/Water-Run/treepp"#
+    for (definition, label) in ARG_DEFINITIONS.iter().zip(labels) {
+        let default = match definition.default_display {
+            DefaultDisplay::None => None,
+            DefaultDisplay::ThreadCount => Some(defaults.scan.thread_count.to_string()),
+            DefaultDisplay::OutputFormat => Some(
+                match defaults.output.format {
+                    OutputFormat::Txt => "text",
+                    OutputFormat::Json => "json",
+                    OutputFormat::Yaml => "yaml",
+                    OutputFormat::Toml => "toml",
+                }
+                .to_string(),
+            ),
+            DefaultDisplay::ErrorPolicy => Some(
+                match defaults.scan.error_policy {
+                    ErrorPolicy::Strict => "strict",
+                    ErrorPolicy::Warn => "warn",
+                    ErrorPolicy::Ignore => "ignore",
+                }
+                .to_string(),
+            ),
+            DefaultDisplay::AutoExclude => Some(
+                if defaults.scan.auto_exclude {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+                .to_string(),
+            ),
+        };
+
+        help.push_str(&format!(
+            "  {label:label_width$} {}",
+            definition.description
+        ));
+        if let Some(default) = default {
+            help.push_str(&format!(" (default: {default})"));
+        }
+        help.push('\n');
+    }
+
+    help.push_str(EPILOGUE);
+    help
 }
 
 /// Returns the version information string.
 ///
 /// # Returns
 ///
-/// A static string containing the version and author information.
+/// A static string containing the package-derived version information.
 ///
 /// # Examples
 ///
@@ -823,42 +960,11 @@ More info: https://github.com/Water-Run/treepp"#
 /// use treepp::cli::version_text;
 ///
 /// let version = version_text();
-/// assert!(version.contains("0.5.0"));
+/// assert_eq!(version, concat!("treepp ", env!("CARGO_PKG_VERSION")));
 /// ```
 #[must_use]
 pub fn version_text() -> &'static str {
-    r#"tree++ version 0.5.0
-
-A much better Windows tree command.
-
-author: WaterRun
-link: https://github.com/Water-Run/treepp"#
-}
-
-/// Prints help information to standard output.
-///
-/// # Examples
-///
-/// ```no_run
-/// use treepp::cli::print_help;
-///
-/// print_help();
-/// ```
-pub fn print_help() {
-    println!("{}", help_text());
-}
-
-/// Prints version information to standard output.
-///
-/// # Examples
-///
-/// ```no_run
-/// use treepp::cli::print_version;
-///
-/// print_version();
-/// ```
-pub fn print_version() {
-    println!("{}", version_text());
+    concat!("treepp ", env!("CARGO_PKG_VERSION"))
 }
 
 // ============================================================================
@@ -868,7 +974,7 @@ pub fn print_version() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::OutputFormat;
+    use crate::config::{ErrorPolicy, OutputFormat, ScanOptions};
     use tempfile::TempDir;
 
     fn create_temp_dir() -> TempDir {
@@ -880,6 +986,311 @@ mod tests {
         let mut args = vec![path_str];
         args.extend(extra_args.into_iter().map(String::from));
         CliParser::new(args)
+    }
+
+    #[test]
+    fn option_terminator_allows_option_shaped_paths() {
+        let fixture = tempfile::Builder::new()
+            .prefix("-fixture")
+            .tempdir_in(".")
+            .expect("create option-shaped fixture directory");
+        let token = fixture
+            .path()
+            .file_name()
+            .expect("fixture has a final component")
+            .to_str()
+            .expect("fixture name is Unicode")
+            .to_string();
+        assert!(token.starts_with('-'));
+        let expected = dunce::canonicalize(fixture.path()).expect("canonicalize fixture");
+
+        let result = CliParser::new(vec!["--".to_string(), token]).parse();
+
+        match result {
+            Ok(ParseResult::Config(config)) => assert_eq!(config.root_path, expected),
+            other => panic!("expected an option-shaped path after --, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_os_output_path_is_preserved() {
+        let output = OsString::from("结果.txt");
+        let result = CliParser::from_args_os([OsString::from("--output"), output.clone()]).parse();
+
+        assert!(matches!(
+            result,
+            Ok(ParseResult::Config(config))
+                if config.output.output_path == Some(PathBuf::from(output))
+                    && config.output.output_path_explicit
+        ));
+    }
+
+    #[test]
+    fn inline_gnu_output_preserves_non_unicode_path() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let output = OsString::from_wide(&[
+            b'r' as u16,
+            b'e' as u16,
+            b'p' as u16,
+            b'o' as u16,
+            b'r' as u16,
+            b't' as u16,
+            0xd800,
+            b'.' as u16,
+            b't' as u16,
+            b'x' as u16,
+            b't' as u16,
+        ]);
+        let mut argument = OsString::from("--output=");
+        argument.push(&output);
+
+        let result = CliParser::from_args_os([argument]).parse();
+
+        assert!(matches!(
+            result,
+            Ok(ParseResult::Config(config))
+                if config.output.output_path == Some(PathBuf::from(output))
+                    && config.output.output_path_explicit
+        ));
+    }
+
+    #[test]
+    fn inline_gnu_text_value_non_unicode_is_invalid_value() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut argument = OsString::from("--format=");
+        argument.push(OsString::from_wide(&[b'j' as u16, b's' as u16, 0xd800]));
+
+        let result = CliParser::from_args_os([argument]).parse();
+
+        assert!(matches!(
+            result,
+            Err(CliError::InvalidValue { option, .. }) if option == "format"
+        ));
+    }
+
+    #[test]
+    fn lone_option_terminator_retains_default_root() {
+        let expected =
+            dunce::canonicalize(std::env::current_dir().expect("read current directory"))
+                .expect("canonicalize current directory");
+
+        let result = CliParser::new(vec!["--".to_string()]).parse();
+
+        match result {
+            Ok(ParseResult::Config(config)) => {
+                assert_eq!(config.root_path, expected);
+                assert!(!config.path_explicitly_set);
+            }
+            other => panic!("expected the default config after a lone --, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn second_path_after_option_terminator_is_a_multiple_path_error() {
+        let first = tempfile::Builder::new()
+            .prefix("-fixture-one")
+            .tempdir_in(".")
+            .expect("create first fixture");
+        let second = tempfile::Builder::new()
+            .prefix("-fixture-two")
+            .tempdir_in(".")
+            .expect("create second fixture");
+        let tokens = [first.path(), second.path()].map(|path| {
+            path.file_name()
+                .expect("fixture has a final component")
+                .to_str()
+                .expect("fixture name is Unicode")
+                .to_string()
+        });
+
+        let result =
+            CliParser::new(vec!["--".to_string(), tokens[0].clone(), tokens[1].clone()]).parse();
+
+        assert!(matches!(result, Err(CliError::MultiplePaths { .. })));
+    }
+
+    #[test]
+    fn value_options_consume_option_shaped_raw_tokens() {
+        for args in [
+            vec!["--level", "-1"],
+            vec!["--batch", "--thread", "/nope"],
+            vec!["--format", "-json"],
+            vec!["--errors", "/strict"],
+        ] {
+            let result = CliParser::new(args.iter().map(ToString::to_string).collect()).parse();
+            assert!(
+                matches!(result, Err(CliError::InvalidValue { .. })),
+                "{args:?} must consume its raw value and report InvalidValue, got {result:?}"
+            );
+        }
+
+        let patterns = CliParser::new(vec![
+            "--include".to_string(),
+            "-*.rs".to_string(),
+            "--exclude".to_string(),
+            "/target".to_string(),
+        ])
+        .parse();
+        match patterns {
+            Ok(ParseResult::Config(config)) => {
+                assert_eq!(config.matching.include_patterns, ["-*.rs"]);
+                assert_eq!(config.matching.exclude_patterns, ["/target"]);
+            }
+            other => panic!("option-shaped patterns must be consumed as values: {other:?}"),
+        }
+
+        let output =
+            CliParser::new(vec!["--output".to_string(), "-report.txt".to_string()]).parse();
+        match output {
+            Ok(ParseResult::Config(config)) => {
+                assert_eq!(
+                    config.output.output_path,
+                    Some(PathBuf::from("-report.txt"))
+                );
+            }
+            other => panic!("option-shaped output path must be consumed as a value: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn level_values_are_non_negative_integers() {
+        let zero = CliParser::new(vec!["/L".to_string(), "0".to_string()]).parse();
+        match zero {
+            Ok(ParseResult::Config(config)) => assert_eq!(config.scan.max_depth, Some(0)),
+            other => panic!("/L 0 must be valid, got {other:?}"),
+        }
+
+        for value in ["nope", "-1"] {
+            let result = CliParser::new(vec!["/L".to_string(), value.to_string()]).parse();
+            match result {
+                Err(CliError::InvalidValue { reason, .. }) => {
+                    assert!(
+                        reason.contains("non-negative integer"),
+                        "reason was {reason:?}"
+                    );
+                }
+                other => panic!("/L {value} must be an invalid value, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn format_options_accept_all_supported_values() {
+        for alias in ["--format", "/FMT", "/fmt"] {
+            for (value, expected) in [
+                ("text", OutputFormat::Txt),
+                ("json", OutputFormat::Json),
+                ("yaml", OutputFormat::Yaml),
+                ("toml", OutputFormat::Toml),
+            ] {
+                let result = CliParser::new(vec![
+                    "--batch".to_string(),
+                    alias.to_string(),
+                    value.to_string(),
+                ])
+                .parse();
+                match result {
+                    Ok(ParseResult::Config(config)) => {
+                        assert_eq!(config.output.format, expected, "{alias} {value}");
+                        assert!(config.output.format_explicit, "{alias} {value}");
+                    }
+                    other => panic!("{alias} {value} must parse, got {other:?}"),
+                }
+            }
+        }
+
+        let result =
+            CliParser::new(vec!["--batch".to_string(), "--format=json".to_string()]).parse();
+        assert!(matches!(
+            result,
+            Ok(ParseResult::Config(config))
+                if config.output.format == OutputFormat::Json && config.output.format_explicit
+        ));
+    }
+
+    #[test]
+    fn error_policy_options_accept_all_supported_values() {
+        for alias in ["--errors", "-E", "/ERR", "/err"] {
+            for (value, expected) in [
+                ("warn", ErrorPolicy::Warn),
+                ("strict", ErrorPolicy::Strict),
+                ("ignore", ErrorPolicy::Ignore),
+            ] {
+                let result = CliParser::new(vec![alias.to_string(), value.to_string()]).parse();
+                match result {
+                    Ok(ParseResult::Config(config)) => {
+                        assert_eq!(config.scan.error_policy, expected, "{alias} {value}");
+                    }
+                    other => panic!("{alias} {value} must parse, got {other:?}"),
+                }
+            }
+        }
+
+        let result = CliParser::new(vec!["--errors=ignore".to_string()]).parse();
+        assert!(matches!(
+            result,
+            Ok(ParseResult::Config(config)) if config.scan.error_policy == ErrorPolicy::Ignore
+        ));
+    }
+
+    #[test]
+    fn auto_exclude_enable_and_disable_are_explicit_and_conflicting() {
+        for alias in ["--auto-exclude", "/AE", "/ae"] {
+            let result = CliParser::new(vec![alias.to_string()]).parse();
+            assert!(matches!(
+                result,
+                Ok(ParseResult::Config(config)) if config.scan.auto_exclude
+            ));
+        }
+
+        for aliases in [["/AE", "/NAE"], ["/NAE", "/AE"]] {
+            let result = CliParser::new(aliases.map(ToString::to_string).to_vec()).parse();
+            assert!(
+                matches!(result, Err(CliError::ConflictingOptions { .. })),
+                "{aliases:?} must conflict, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_dash_selects_explicit_stdout() {
+        for alias in ["--output", "/O", "/o"] {
+            let result = CliParser::new(vec![alias.to_string(), "-".to_string()]).parse();
+            match result {
+                Ok(ParseResult::Config(config)) => {
+                    assert_eq!(config.output.output_path, None, "{alias}");
+                    assert!(config.output.output_path_explicit, "{alias}");
+                }
+                other => panic!("{alias} - must select stdout, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn new_value_options_return_typed_errors() {
+        for alias in ["--format", "/FMT", "--errors", "-E", "/ERR"] {
+            let result = CliParser::new(vec![alias.to_string()]).parse();
+            assert!(
+                matches!(result, Err(CliError::MissingValue { .. })),
+                "missing {alias} value returned {result:?}"
+            );
+        }
+
+        for args in [
+            vec!["--format", "xml"],
+            vec!["/FMT", "xml"],
+            vec!["--errors", "quiet"],
+            vec!["-E", "quiet"],
+            vec!["/ERR", "quiet"],
+        ] {
+            let result = CliParser::new(args.iter().map(ToString::to_string).collect()).parse();
+            assert!(
+                matches!(result, Err(CliError::InvalidValue { .. })),
+                "invalid value for {args:?} returned {result:?}"
+            );
+        }
     }
 
     // ========================================================================
@@ -895,7 +1306,7 @@ mod tests {
         if let Ok(ParseResult::Config(config)) = result {
             assert!(config.root_path.is_absolute());
             assert!(!config.scan.show_files);
-            assert_eq!(config.scan.thread_count.get(), 32);
+            assert!((1..=8).contains(&config.scan.thread_count.get()));
             assert_eq!(config.scan.max_depth, None);
             assert!(!config.scan.respect_gitignore);
             assert!(config.matching.include_patterns.is_empty());
@@ -1044,7 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_unix_short_style_case_sensitive() {
+    fn parse_short_option_style_case_sensitive() {
         let parser1 = CliParser::new(vec!["-f".to_string()]);
         let result1 = parser1.parse();
         assert!(matches!(result1, Ok(ParseResult::Config(_))));
@@ -1218,10 +1629,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_value_followed_by_option_fails() {
+    fn parse_value_followed_by_option_is_an_invalid_value() {
         let parser = CliParser::new(vec!["--level".to_string(), "--files".to_string()]);
         let result = parser.parse();
-        assert!(matches!(result, Err(CliError::MissingValue { .. })));
+        assert!(matches!(result, Err(CliError::InvalidValue { .. })));
     }
 
     #[test]
@@ -1232,10 +1643,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_negative_level_treated_as_missing_value() {
+    fn parse_negative_level_is_an_invalid_value() {
         let parser = CliParser::new(vec!["--level".to_string(), "-5".to_string()]);
         let result = parser.parse();
-        assert!(matches!(result, Err(CliError::MissingValue { .. })));
+        assert!(matches!(result, Err(CliError::InvalidValue { .. })));
     }
 
     #[test]
@@ -1597,11 +2008,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_auto_exclude_is_enabled_by_default() {
+    fn parse_auto_exclude_is_disabled_by_default() {
         let parser = CliParser::new(vec![]);
 
         if let Ok(ParseResult::Config(config)) = parser.parse() {
-            assert!(config.scan.auto_exclude);
+            assert!(!config.scan.auto_exclude);
         } else {
             panic!("解析失败");
         }
@@ -1797,6 +2208,127 @@ mod tests {
     }
 
     #[test]
+    fn help_text_matches_independent_alias_snapshot_and_current_defaults() {
+        const EXPECTED_ALIASES: &[&str] = &[
+            "--help",
+            "-h",
+            "/?",
+            "--version",
+            "-v",
+            "/V",
+            "--files",
+            "-f",
+            "/F",
+            "--full-path",
+            "-p",
+            "/FP",
+            "--size",
+            "-s",
+            "/S",
+            "--human-readable",
+            "-H",
+            "/HR",
+            "--date",
+            "-d",
+            "/DT",
+            "--disk-usage",
+            "-u",
+            "/DU",
+            "--ascii",
+            "-a",
+            "/A",
+            "--no-indent",
+            "-i",
+            "/NI",
+            "--reverse",
+            "-r",
+            "/R",
+            "--level",
+            "-L",
+            "/L",
+            "--include",
+            "-m",
+            "/M",
+            "--exclude",
+            "-I",
+            "/X",
+            "--gitignore",
+            "-g",
+            "/G",
+            "--auto-exclude",
+            "/AE",
+            "--no-auto-exclude",
+            "/NAE",
+            "--all",
+            "-k",
+            "/AL",
+            "--report",
+            "-e",
+            "/RP",
+            "--no-win-banner",
+            "-N",
+            "/NB",
+            "--silent",
+            "-l",
+            "/SI",
+            "--output",
+            "-o",
+            "/O",
+            "--format",
+            "/FMT",
+            "--errors",
+            "-E",
+            "/ERR",
+            "--batch",
+            "-b",
+            "/B",
+            "--thread",
+            "-t",
+            "/T",
+        ];
+
+        let help = help_text();
+        let option_lines: Vec<&str> = help
+            .lines()
+            .skip_while(|line| *line != "Options:")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        let actual_aliases: Vec<&str> = option_lines
+            .iter()
+            .flat_map(|line| {
+                line.split_whitespace()
+                    .take_while(|token| {
+                        token.starts_with('-') || token.starts_with('/') || token.starts_with('<')
+                    })
+                    .filter(|token| !token.starts_with('<'))
+                    .map(|token| token.trim_end_matches(','))
+            })
+            .collect();
+
+        assert_eq!(actual_aliases, EXPECTED_ALIASES);
+
+        let thread_line = option_lines
+            .iter()
+            .find(|line| line.split_whitespace().any(|token| token == "--thread,"))
+            .expect("thread option line");
+        assert!(thread_line.contains(&format!("default: {}", ScanOptions::default().thread_count)));
+        assert!(
+            help.lines()
+                .any(|line| { line.contains("--format") && line.contains("default: text") })
+        );
+        assert!(
+            help.lines()
+                .any(|line| { line.contains("--errors") && line.contains("default: warn") })
+        );
+        assert!(
+            help.lines().any(|line| {
+                line.contains("--auto-exclude") && line.contains("default: disabled")
+            })
+        );
+    }
+
+    #[test]
     fn help_text_contains_usage() {
         let help = help_text();
         assert!(help.contains("Usage"));
@@ -1806,11 +2338,11 @@ mod tests {
     }
 
     #[test]
-    fn version_text_contains_required_info() {
-        let version = version_text();
-        assert!(version.contains("0.5.0"));
-        assert!(version.contains("WaterRun"));
-        assert!(version.contains("github.com"));
+    fn version_text_matches_current_package_version() {
+        assert_eq!(
+            version_text(),
+            concat!("treepp ", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     // ========================================================================
@@ -1894,10 +2426,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_double_dash_only_fails() {
+    fn parse_double_dash_only_uses_default_path() {
         let parser = CliParser::new(vec!["--".to_string()]);
         let result = parser.parse();
-        assert!(matches!(result, Err(CliError::UnknownOption { .. })));
+        assert!(matches!(result, Ok(ParseResult::Config(_))));
     }
 
     #[test]

@@ -1,0 +1,124 @@
+{
+  "schema": "treepp.benchmark.gates.v1",
+  "passed": true,
+  "candidate_hidden_node_constructions": 0,
+  "cases": [
+    {
+      "case": "streaming_core",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 45619100,
+      "candidate_median_ns": 46899350,
+      "baseline_p95_peak_working_set_bytes": 4739072,
+      "candidate_p95_peak_working_set_bytes": 4952064,
+      "passed": true
+    },
+    {
+      "case": "batch_t1",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 63031550,
+      "candidate_median_ns": 47130350,
+      "baseline_p95_peak_working_set_bytes": 6590464,
+      "candidate_p95_peak_working_set_bytes": 6950912,
+      "passed": true
+    },
+    {
+      "case": "batch_t2",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 49014950,
+      "candidate_median_ns": 37690900,
+      "baseline_p95_peak_working_set_bytes": 7143424,
+      "candidate_p95_peak_working_set_bytes": 7446528,
+      "passed": true
+    },
+    {
+      "case": "batch_t4",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 41148700,
+      "candidate_median_ns": 32131800,
+      "baseline_p95_peak_working_set_bytes": 7110656,
+      "candidate_p95_peak_working_set_bytes": 7647232,
+      "passed": true
+    },
+    {
+      "case": "batch_t8",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 23991850,
+      "candidate_median_ns": 23365600,
+      "baseline_p95_peak_working_set_bytes": 7532544,
+      "candidate_p95_peak_working_set_bytes": 8642560,
+      "passed": true
+    },
+    {
+      "case": "batch_t16",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 23443200,
+      "candidate_median_ns": 23280300,
+      "baseline_p95_peak_working_set_bytes": 8970240,
+      "candidate_p95_peak_working_set_bytes": 10731520,
+      "passed": true
+    },
+    {
+      "case": "batch_t32",
+      "gate": "core_median_regression_max_5_percent",
+      "baseline_median_ns": 23891200,
+      "candidate_median_ns": 24257650,
+      "baseline_p95_peak_working_set_bytes": 10264576,
+      "candidate_p95_peak_working_set_bytes": 12582912,
+      "passed": true
+    },
+    {
+      "case": "disk_usage",
+      "gate": "observation_only",
+      "baseline_median_ns": 24137200,
+      "candidate_median_ns": 24697150,
+      "baseline_p95_peak_working_set_bytes": 8220672,
+      "candidate_p95_peak_working_set_bytes": 9060352,
+      "passed": true
+    },
+    {
+      "case": "deep_disk_usage_level",
+      "gate": "median_improvement_15_and_peak_improvement_20_percent",
+      "baseline_median_ns": 99776100,
+      "candidate_median_ns": 68003350,
+      "baseline_p95_peak_working_set_bytes": 18403328,
+      "candidate_p95_peak_working_set_bytes": 6709248,
+      "passed": true
+    },
+    {
+      "case": "gitignore_dense",
+      "gate": "median_improvement_10_percent",
+      "baseline_median_ns": 41278450,
+      "candidate_median_ns": 26227100,
+      "baseline_p95_peak_working_set_bytes": 7593984,
+      "candidate_p95_peak_working_set_bytes": 8695808,
+      "passed": true
+    },
+    {
+      "case": "wide",
+      "gate": "observation_only",
+      "baseline_median_ns": 111907700,
+      "candidate_median_ns": 113815650,
+      "baseline_p95_peak_working_set_bytes": 8060928,
+      "candidate_p95_peak_working_set_bytes": 11153408,
+      "passed": true
+    },
+    {
+      "case": "deep",
+      "gate": "observation_only",
+      "baseline_median_ns": 20325100,
+      "candidate_median_ns": 20169700,
+      "baseline_p95_peak_working_set_bytes": 5107712,
+      "candidate_p95_peak_working_set_bytes": 4714496,
+      "passed": true
+    },
+    {
+      "case": "many_small_files",
+      "gate": "observation_only",
+      "baseline_median_ns": 32330600,
+      "candidate_median_ns": 36879400,
+      "baseline_p95_peak_working_set_bytes": 15982592,
+      "candidate_p95_peak_working_set_bytes": 25686016,
+      "passed": true
+    }
+  ]
+}

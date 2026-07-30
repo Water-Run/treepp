@@ -18,206 +18,22 @@
 
 #![forbid(unsafe_code)]
 
+mod banner;
+
 use std::fmt::Write as FmtWrite;
-use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use crate::config::{CharsetMode, Config, PathMode};
 use crate::error::RenderError;
-use crate::scan::{EntryKind, EntryMetadata, ScanStats, StreamEntry, TreeNode};
+use crate::scan::{EntryKind, EntryMetadata, ScanOutcome, StreamEntry, TreeNode, VisibleStats};
+
+pub use banner::WinBanner;
+pub(crate) use banner::fetch_system_banner;
 
 // ============================================================================
 // Constants
 // ============================================================================
-
-/// File name for the tree++ banner marker file.
-const TREEPP_BANNER_FILE: &str = "tree++.txt";
-
-/// Content of the banner marker file explaining directory purpose.
-const TREEPP_BANNER_FILE_CONTENT: &str = r#"This directory is automatically created by tree++ to align with the native Windows tree command's banner (boilerplate) output.
-
-You may safely delete this directory. If you do not want tree++ to create it, use the /NB option when running tree++.
-
-GitHub: https://github.com/Water-Run/treepp
-"#;
-
-// ============================================================================
-// Windows Banner
-// ============================================================================
-
-/// Windows tree command banner information.
-///
-/// Contains boilerplate text extracted from the native Windows `tree` command.
-/// Obtained by executing `tree` in a controlled `C:\__tree++__` directory to
-/// capture the system-localized banner text.
-///
-/// # Output Format
-///
-/// Windows `tree` command produces exactly 4 lines:
-///
-/// ```text
-/// Folder PATH listing for volume OS   <- line 1: volume_line
-/// Volume serial number is 2810-11C7   <- line 2: serial_line
-/// C:.                                  <- line 3: current directory (ignored)
-/// No subfolders exist                  <- line 4: no_subfolder
-/// ```
-///
-/// # Examples
-///
-/// ```
-/// use treepp::render::WinBanner;
-///
-/// let output = "Folder PATH listing\nSerial 1234\nC:.\nNo subfolders";
-/// let banner = WinBanner::parse(output).unwrap();
-/// assert_eq!(banner.volume_line, "Folder PATH listing");
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WinBanner {
-    /// Volume information line (e.g., "Folder PATH listing for volume OS").
-    pub volume_line: String,
-    /// Volume serial number line (e.g., "Volume serial number is 2810-11C7").
-    pub serial_line: String,
-    /// No subfolder hint (e.g., "No subfolders exist").
-    pub no_subfolder: String,
-}
-
-impl WinBanner {
-    /// Fetches Windows banner information for the specified drive letter.
-    ///
-    /// Creates a marker directory `X:\__tree++__` (where X is the drive letter),
-    /// executes the native `tree` command there, and parses the output.
-    ///
-    /// # Arguments
-    ///
-    /// * `drive` - Drive letter (e.g., 'C', 'D')
-    ///
-    /// # Returns
-    ///
-    /// The parsed `WinBanner` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `RenderError::BannerFetchFailed` if:
-    /// - The banner directory cannot be created
-    /// - The tree command fails to execute
-    /// - The tree output cannot be parsed
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use treepp::render::WinBanner;
-    ///
-    /// let banner = WinBanner::fetch_for_drive('C').unwrap();
-    /// println!("Volume: {}", banner.volume_line);
-    /// ```
-    pub fn fetch_for_drive(drive: char) -> Result<Self, RenderError> {
-        let drive = drive.to_ascii_uppercase();
-        let banner_dir = format!(r"{}:\__tree++__", drive);
-        let dir_path = Path::new(&banner_dir);
-        let file_path = dir_path.join(TREEPP_BANNER_FILE);
-
-        if !dir_path.exists() {
-            fs::create_dir_all(dir_path).map_err(|e| RenderError::BannerFetchFailed {
-                reason: format!("Unable to create directory {}: {}", banner_dir, e),
-            })?;
-        }
-
-        if !file_path.exists() {
-            fs::write(&file_path, TREEPP_BANNER_FILE_CONTENT).map_err(|e| {
-                RenderError::BannerFetchFailed {
-                    reason: format!("Unable to create file {}: {}", file_path.display(), e),
-                }
-            })?;
-        }
-
-        let output = Command::new("cmd")
-            .args(["/C", "tree"])
-            .current_dir(dir_path)
-            .output()
-            .map_err(|e| RenderError::BannerFetchFailed {
-                reason: format!("Failed to execute tree command: {}", e),
-            })?;
-
-        if !output.status.success() {
-            return Err(RenderError::BannerFetchFailed {
-                reason: format!(
-                    "tree command returned error code: {:?}",
-                    output.status.code()
-                ),
-            });
-        }
-
-        let stdout = Self::decode_system_output(&output.stdout)?;
-        Self::parse_tree_output(&stdout)
-    }
-
-    /// Parses banner information from a string (for testing).
-    ///
-    /// # Arguments
-    ///
-    /// * `output` - Raw tree command output string
-    ///
-    /// # Returns
-    ///
-    /// The parsed `WinBanner` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `RenderError::BannerFetchFailed` if parsing fails.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use treepp::render::WinBanner;
-    ///
-    /// let output = "Line1\nLine2\nC:.\nLine4";
-    /// let banner = WinBanner::parse(output).unwrap();
-    /// assert_eq!(banner.no_subfolder, "Line4");
-    /// ```
-    pub fn parse(output: &str) -> Result<Self, RenderError> {
-        Self::parse_tree_output(output)
-    }
-
-    /// Decodes system output handling Windows GBK/CP936 encoding.
-    fn decode_system_output(bytes: &[u8]) -> Result<String, RenderError> {
-        let (decoded, _, had_errors) = encoding_rs::GBK.decode(bytes);
-
-        if had_errors {
-            match std::str::from_utf8(bytes) {
-                Ok(s) => Ok(s.to_string()),
-                Err(_) => Ok(String::from_utf8_lossy(bytes).into_owned()),
-            }
-        } else {
-            Ok(decoded.into_owned())
-        }
-    }
-
-    /// Parses the tree command output into banner components.
-    ///
-    /// The `__tree++__` directory contains only a marker file, so `tree`
-    /// output is always exactly 4 lines.
-    fn parse_tree_output(output: &str) -> Result<Self, RenderError> {
-        let lines: Vec<&str> = output.lines().collect();
-
-        if lines.len() < 4 {
-            return Err(RenderError::BannerFetchFailed {
-                reason: format!(
-                    "tree output has insufficient lines, expected 4, got {}:\n{}",
-                    lines.len(),
-                    output
-                ),
-            });
-        }
-
-        Ok(Self {
-            volume_line: lines[0].trim_start().to_string(),
-            serial_line: lines[1].trim_start().to_string(),
-            no_subfolder: lines[3].trim_start().to_string(),
-        })
-    }
-}
 
 // ============================================================================
 // Tree Characters
@@ -234,20 +50,20 @@ impl WinBanner {
 /// use treepp::config::CharsetMode;
 ///
 /// let chars = TreeChars::from_charset(CharsetMode::Unicode);
-/// assert_eq!(chars.branch, "├─");
+/// assert_eq!(chars.branch, "├───");
 ///
 /// let ascii_chars = TreeChars::from_charset(CharsetMode::Ascii);
 /// assert_eq!(ascii_chars.branch, "+---");
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct TreeChars {
-    /// Branch connector (├─ or +---).
+    /// Branch connector (├─── or +---).
     pub branch: &'static str,
-    /// Last branch connector (└─ or \---).
+    /// Last branch connector (└─── or \---).
     pub last_branch: &'static str,
     /// Vertical continuation line (│   or |   ).
     pub vertical: &'static str,
-    /// Space placeholder for last branch children.
+    /// Space padding for last-branch children.
     pub space: &'static str,
 }
 
@@ -269,59 +85,20 @@ impl TreeChars {
     /// use treepp::config::CharsetMode;
     ///
     /// let unicode = TreeChars::from_charset(CharsetMode::Unicode);
-    /// assert_eq!(unicode.last_branch, "└─");
+    /// assert_eq!(unicode.last_branch, "└───");
     ///
     /// let ascii = TreeChars::from_charset(CharsetMode::Ascii);
     /// assert_eq!(ascii.last_branch, "\\---");
     /// ```
     #[must_use]
     pub fn from_charset(charset: CharsetMode) -> Self {
-        match charset {
-            CharsetMode::Unicode => Self {
-                branch: "├─",
-                last_branch: "└─",
-                vertical: "│  ",
-                space: "    ",
-            },
-            CharsetMode::Ascii => Self {
-                branch: "+---",
-                last_branch: "\\---",
-                vertical: "|   ",
-                space: "    ",
-            },
+        Self {
+            branch: charset.branch(),
+            last_branch: charset.last_branch(),
+            vertical: charset.vertical(),
+            space: charset.indent(),
         }
     }
-}
-
-// ============================================================================
-// Render Result
-// ============================================================================
-
-/// Result of rendering a tree structure.
-///
-/// Contains the rendered text content along with statistics about
-/// the rendered tree.
-///
-/// # Examples
-///
-/// ```
-/// use treepp::render::RenderResult;
-///
-/// let result = RenderResult {
-///     content: "root\n├─src\n└─lib".to_string(),
-///     directory_count: 2,
-///     file_count: 0,
-/// };
-/// assert!(result.content.contains("src"));
-/// ```
-#[derive(Debug, Clone)]
-pub struct RenderResult {
-    /// Rendered text content.
-    pub content: String,
-    /// Number of directories in the tree.
-    pub directory_count: usize,
-    /// Number of files in the tree.
-    pub file_count: usize,
 }
 
 // ============================================================================
@@ -348,8 +125,6 @@ pub struct StreamRenderConfig {
     pub charset: CharsetMode,
     /// Whether to disable tree connectors.
     pub no_indent: bool,
-    /// Whether to disable Windows banner.
-    pub no_win_banner: bool,
     /// Whether to show statistics report.
     pub show_report: bool,
     /// Whether to show files.
@@ -391,7 +166,6 @@ impl StreamRenderConfig {
         Self {
             charset: config.render.charset,
             no_indent: config.render.no_indent,
-            no_win_banner: config.render.no_win_banner,
             show_report: config.render.show_report,
             show_files: config.scan.show_files,
             path_mode: config.render.path_mode,
@@ -482,7 +256,7 @@ impl StreamRenderer {
     ///
     /// # Returns
     ///
-    /// The rendered header string.
+    /// The rendered header string or a path-formatting error.
     ///
     /// # Examples
     ///
@@ -494,44 +268,57 @@ impl StreamRenderer {
     /// let config = Config::default();
     /// let render_config = StreamRenderConfig::from_config(&config);
     /// let renderer = StreamRenderer::new(render_config);
-    /// let header = renderer.render_header(Path::new("C:\\test"), false);
+    /// let header = renderer.render_header(Path::new("C:\\test"), false, None)?;
+    /// # Ok::<(), treepp::error::RenderError>(())
     /// ```
-    #[must_use]
-    pub fn render_header(&self, root_path: &Path, path_explicitly_set: bool) -> String {
+    pub fn render_header(
+        &self,
+        root_path: &Path,
+        path_explicitly_set: bool,
+        banner: Option<&WinBanner>,
+    ) -> Result<String, RenderError> {
         let mut output = String::new();
-        let drive = extract_drive_letter(root_path).ok();
 
-        let banner = if self.config.no_win_banner {
-            None
-        } else if let Some(d) = drive {
-            match WinBanner::fetch_for_drive(d) {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    let _ = writeln!(output, "Warning: {}", e);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        if let Some(b) = &banner {
+        if let Some(b) = banner {
             output.push_str(&b.volume_line);
             output.push('\n');
             output.push_str(&b.serial_line);
             output.push('\n');
         }
 
-        let root_display = match format_root_path_display(root_path, path_explicitly_set) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = writeln!(output, "Warning: {}", e);
-                root_path.to_string_lossy().to_uppercase()
-            }
-        };
+        let root_display = format_root_path_display(root_path, path_explicitly_set)?;
         output.push_str(&root_display);
         output.push('\n');
 
+        Ok(output)
+    }
+
+    /// Renders the root empty-directory postlude from already acquired banner data.
+    ///
+    /// This pure rendering entry never performs filesystem or process I/O.
+    #[must_use]
+    pub(crate) fn render_empty_notice(
+        &self,
+        has_subdirs: bool,
+        has_files: bool,
+        banner: Option<&WinBanner>,
+    ) -> String {
+        if has_subdirs {
+            return String::new();
+        }
+
+        let mut output = String::new();
+        if has_files && self.config.show_files && !self.config.no_indent {
+            let _ = writeln!(output, "{}", self.chars.space);
+        }
+
+        if let Some(b) = banner {
+            if !b.no_subfolder.is_empty() {
+                output.push_str(&b.no_subfolder);
+                output.push('\n');
+            }
+        }
+        output.push('\n');
         output
     }
 
@@ -682,8 +469,7 @@ impl StreamRenderer {
     ///
     /// # Arguments
     ///
-    /// * `directory_count` - Number of directories
-    /// * `file_count` - Number of files
+    /// * `stats` - Visible directory and file counts
     /// * `duration` - Scan duration
     ///
     /// # Returns
@@ -703,16 +489,16 @@ impl StreamRenderer {
     /// let render_config = StreamRenderConfig::from_config(&config);
     /// let renderer = StreamRenderer::new(render_config);
     ///
-    /// let report = renderer.render_report(5, 10, Duration::from_millis(100));
+    /// use treepp::scan::VisibleStats;
+    ///
+    /// let report = renderer.render_report(
+    ///     VisibleStats { directories: 5, files: 10 },
+    ///     Duration::from_millis(100),
+    /// );
     /// assert!(report.contains("5 directory"));
     /// ```
     #[must_use]
-    pub fn render_report(
-        &self,
-        directory_count: usize,
-        file_count: usize,
-        duration: Duration,
-    ) -> String {
+    pub fn render_report(&self, stats: VisibleStats, duration: Duration) -> String {
         let mut output = String::new();
 
         if self.config.show_report {
@@ -722,10 +508,10 @@ impl StreamRenderer {
                 let _ = writeln!(
                     output,
                     "{} directory, {} files{}",
-                    directory_count, file_count, time_str
+                    stats.directories, stats.files, time_str
                 );
             } else {
-                let _ = writeln!(output, "{} directory{}", directory_count, time_str);
+                let _ = writeln!(output, "{} directory{}", stats.directories, time_str);
             }
         }
 
@@ -858,10 +644,10 @@ impl StreamRenderer {
             parts.push(size_str);
         }
 
-        if self.config.show_date
-            && let Some(ref modified) = metadata.modified
-        {
-            parts.push(format_datetime(modified));
+        if self.config.show_date {
+            if let Some(ref modified) = metadata.modified {
+                parts.push(format_datetime(modified));
+            }
         }
 
         if parts.is_empty() {
@@ -1048,7 +834,7 @@ pub fn format_root_path_display(
     if path_explicitly_set {
         Ok(root_path.to_string_lossy().to_uppercase())
     } else {
-        let drive = extract_drive_letter(root_path)?;
+        let drive = implicit_display_drive(root_path)?;
         Ok(format!("{}:.", drive))
     }
 }
@@ -1064,20 +850,22 @@ pub fn format_root_path_display(
 ///
 /// # Arguments
 ///
-/// * `stats` - Scan statistics containing the tree and timing info
+/// * `outcome` - Scanner outcome containing the tree, visible counts, and timing
 /// * `config` - Render configuration
 ///
 /// # Returns
 ///
-/// A `RenderResult` containing the rendered text and statistics.
+/// The rendered text.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::path::PathBuf;
 /// use std::time::Duration;
-/// use treepp::render::{render, RenderResult};
-/// use treepp::scan::{TreeNode, ScanStats, EntryKind, EntryMetadata};
+/// use treepp::render::render;
+/// use treepp::scan::{
+///     Diagnostic, EntryKind, EntryMetadata, ScanOutcome, TreeNode, VisibleStats,
+/// };
 /// use treepp::config::Config;
 ///
 /// let root = TreeNode::new(
@@ -1085,106 +873,53 @@ pub fn format_root_path_display(
 ///     EntryKind::Directory,
 ///     EntryMetadata::default(),
 /// );
-/// let stats = ScanStats {
-///     tree: root,
+/// let outcome = ScanOutcome {
+///     value: root,
+///     visible_stats: VisibleStats::default(),
+///     diagnostics: Vec::<Diagnostic>::new(),
+///     complete: true,
 ///     duration: Duration::from_millis(100),
-///     directory_count: 0,
-///     file_count: 0,
 /// };
-/// let mut config = Config::with_root(PathBuf::from("test"));
-/// config.render.no_win_banner = true;
-///
-/// let result = render(&stats, &config);
-/// assert!(result.content.len() > 0);
+/// let config = Config::with_root(PathBuf::from("test"));
+/// let result = render(&outcome, &config, None)?;
+/// assert!(!result.is_empty());
+/// # Ok::<(), treepp::error::RenderError>(())
 /// ```
-#[must_use]
-pub fn render(stats: &ScanStats, config: &Config) -> RenderResult {
-    let mut output = String::new();
+pub fn render(
+    outcome: &ScanOutcome<TreeNode>,
+    config: &Config,
+    banner: Option<&WinBanner>,
+) -> Result<String, RenderError> {
+    let renderer = StreamRenderer::new(StreamRenderConfig::from_config(config));
+    let mut output =
+        renderer.render_header(&config.root_path, config.path_explicitly_set, banner)?;
     let chars = TreeChars::from_charset(config.render.charset);
-    let drive = extract_drive_letter(&config.root_path).ok();
-
-    let banner = if config.render.no_win_banner {
-        None
-    } else if let Some(d) = drive {
-        match WinBanner::fetch_for_drive(d) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                let _ = writeln!(output, "Warning: {}", e);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    if let Some(b) = &banner {
-        output.push_str(&b.volume_line);
-        output.push('\n');
-        output.push_str(&b.serial_line);
-        output.push('\n');
-    }
-
-    let root_display = match format_root_path_display(&config.root_path, config.path_explicitly_set)
-    {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = writeln!(output, "Warning: {}", e);
-            config.root_path.to_string_lossy().to_uppercase()
-        }
-    };
-    output.push_str(&root_display);
-    output.push('\n');
 
     if config.render.no_indent {
-        render_children_no_indent(&mut output, &stats.tree, config, 1);
+        render_children_no_indent(&mut output, &outcome.value, config, 1);
     } else {
         let mut state = BatchRenderState::new();
-        render_children(&mut output, &stats.tree, &chars, config, "", 1, &mut state);
+        render_children(
+            &mut output,
+            &outcome.value,
+            &chars,
+            config,
+            "",
+            1,
+            &mut state,
+        );
     }
 
-    if !tree_has_subdirectories(&stats.tree) {
-        // Check if there are files at root level
-        let has_files = stats
-            .tree
-            .children
-            .iter()
-            .any(|c| c.kind == EntryKind::File);
+    let has_subdirs = tree_has_subdirectories(&outcome.value);
+    let has_files = outcome
+        .value
+        .children
+        .iter()
+        .any(|child| child.kind == EntryKind::File);
+    output.push_str(&renderer.render_empty_notice(has_subdirs, has_files, banner));
+    output.push_str(&renderer.render_report(outcome.visible_stats, outcome.duration));
 
-        if has_files && config.scan.show_files && !config.render.no_indent {
-            // Output trailing space line after files
-            let _ = writeln!(output, "{}", chars.space);
-        }
-
-        if let Some(b) = &banner
-            && !b.no_subfolder.is_empty()
-        {
-            output.push_str(&b.no_subfolder);
-            output.push('\n');
-        }
-        output.push('\n');
-    }
-
-    if config.render.show_report {
-        let time_str = format!(" in {:.3}s", stats.duration.as_secs_f64());
-
-        if config.scan.show_files {
-            let _ = writeln!(
-                output,
-                "{} directory, {} files{}",
-                stats.directory_count, stats.file_count, time_str
-            );
-        } else {
-            let _ = writeln!(output, "{} directory{}", stats.directory_count, time_str);
-        }
-    }
-
-    let output = remove_trailing_pipe_only_line(output);
-
-    RenderResult {
-        content: output,
-        directory_count: stats.directory_count,
-        file_count: stats.file_count,
-    }
+    Ok(remove_trailing_pipe_only_line(output))
 }
 
 /// Renders only the tree structure without banner or statistics.
@@ -1250,8 +985,8 @@ fn can_recurse(depth: usize, max_depth: Option<usize>) -> bool {
     max_depth.is_none_or(|m| depth < m)
 }
 
-/// Extracts the drive letter from a canonicalized path.
-fn extract_drive_letter(root_path: &Path) -> Result<char, RenderError> {
+/// Extracts the implicit display drive from a canonicalized path.
+fn implicit_display_drive(root_path: &Path) -> Result<char, RenderError> {
     use std::path::Component;
 
     if let Some(Component::Prefix(prefix)) = root_path.components().next() {
@@ -1303,22 +1038,21 @@ fn format_entry_meta(node: &TreeNode, config: &Config) -> String {
         parts.push(size_str);
     }
 
-    if config.render.show_disk_usage
-        && node.kind == EntryKind::Directory
-        && let Some(usage) = node.disk_usage
-    {
-        let usage_str = if config.render.human_readable {
-            format_size_human(usage)
-        } else {
-            usage.to_string()
-        };
-        parts.push(usage_str);
+    if config.render.show_disk_usage && node.kind == EntryKind::Directory {
+        if let Some(usage) = node.disk_usage {
+            let usage_str = if config.render.human_readable {
+                format_size_human(usage)
+            } else {
+                usage.to_string()
+            };
+            parts.push(usage_str);
+        }
     }
 
-    if config.render.show_date
-        && let Some(ref modified) = node.metadata.modified
-    {
-        parts.push(format_datetime(modified));
+    if config.render.show_date {
+        if let Some(ref modified) = node.metadata.modified {
+            parts.push(format_datetime(modified));
+        }
     }
 
     if parts.is_empty() {
@@ -1402,10 +1136,11 @@ fn render_children(
             state.push_level();
             render_children(output, dir, chars, config, &new_prefix, depth + 1, state);
 
-            if let Some(trailing) = state.pop_level()
-                && config.scan.show_files
-            {
-                let _ = writeln!(output, "{}", trailing);
+            let trailing = state.pop_level();
+            if config.scan.show_files {
+                if let Some(trailing) = trailing {
+                    let _ = writeln!(output, "{}", trailing);
+                }
             }
         }
     }
@@ -1482,12 +1217,37 @@ fn remove_trailing_pipe_only_line(mut output: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::EntryMetadata;
+    use crate::output::ScanExclusions;
+    use crate::scan::{EntryMetadata, StreamControl, VisibleStats};
     use std::path::PathBuf;
 
     // ------------------------------------------------------------------------
     // Test Helpers
     // ------------------------------------------------------------------------
+
+    macro_rules! test_outcome {
+        (
+            tree: $tree:expr,
+            duration: $duration:expr,
+            directory_count: $directory_count:expr,
+            file_count: $file_count:expr $(,)?
+        ) => {{
+            let directories =
+                u64::try_from($directory_count).expect("fixture directory count should fit u64");
+            let files = u64::try_from($file_count).expect("fixture file count should fit u64");
+            ScanOutcome {
+                value: $tree,
+                visible_stats: VisibleStats { directories, files },
+                diagnostics: Vec::new(),
+                complete: true,
+                duration: $duration,
+            }
+        }};
+    }
+
+    fn scan_stats(config: &Config, exclusions: &ScanExclusions) -> ScanOutcome<TreeNode> {
+        crate::scan::scan(config, exclusions).expect("batch scan should succeed")
+    }
 
     fn create_test_tree() -> TreeNode {
         let mut root = TreeNode::new(
@@ -1534,103 +1294,298 @@ mod tests {
         root
     }
 
-    fn create_test_stats(tree: TreeNode) -> ScanStats {
-        let directory_count = tree.count_directories();
-        let file_count = tree.count_files();
-
-        ScanStats {
-            tree,
+    fn create_test_stats(tree: TreeNode) -> ScanOutcome<TreeNode> {
+        test_outcome! {
+            tree: tree,
             duration: Duration::from_millis(100),
-            directory_count,
-            file_count,
+            directory_count: tree.count_directories(),
+            file_count: tree.count_files(),
         }
     }
 
-    // ------------------------------------------------------------------------
-    // WinBanner Tests
-    // ------------------------------------------------------------------------
-
-    #[test]
-    fn should_parse_valid_4_line_banner() {
-        let output = "卷 系统 的文件夹 PATH 列表\n卷序列号为 2810-11C7\nC:.\n没有子文件夹 ";
-        let banner = WinBanner::parse(output).expect("should parse successfully");
-
-        assert_eq!(banner.volume_line, "卷 系统 的文件夹 PATH 列表");
-        assert_eq!(banner.serial_line, "卷序列号为 2810-11C7");
-        assert_eq!(banner.no_subfolder, "没有子文件夹 ");
+    fn distinctive_banner() -> WinBanner {
+        WinBanner {
+            volume_line: "DISTINCT VOLUME  ".to_string(),
+            serial_line: "DISTINCT SERIAL".to_string(),
+            no_subfolder: "DISTINCT NO SUBFOLDERS  ".to_string(),
+        }
     }
 
     #[test]
-    fn should_parse_banner_with_trailing_empty_lines() {
-        let output = "卷 系统 的文件夹 PATH 列表\n卷序列号为 2810-11C7\nC:.\n没有子文件夹 \n\n";
-        let banner = WinBanner::parse(output).expect("should parse successfully");
+    fn injected_banner_is_reused_by_stream_header_and_empty_notice() {
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.path_explicitly_set = true;
+        config.scan.show_files = true;
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
+        let banner = distinctive_banner();
 
-        assert_eq!(banner.volume_line, "卷 系统 的文件夹 PATH 列表");
-        assert_eq!(banner.no_subfolder, "没有子文件夹 ");
+        let header = renderer
+            .render_header(&config.root_path, config.path_explicitly_set, Some(&banner))
+            .unwrap();
+        let notice = renderer.render_empty_notice(false, true, Some(&banner));
+        let output = format!("{header}{notice}");
+
+        assert_eq!(
+            output,
+            "DISTINCT VOLUME  \nDISTINCT SERIAL\nC:\\FIXTURE\n    \nDISTINCT NO SUBFOLDERS  \n\n"
+        );
+        assert_eq!(output.matches("DISTINCT VOLUME  ").count(), 1);
+        assert_eq!(output.matches("DISTINCT SERIAL").count(), 1);
+        assert_eq!(output.matches("DISTINCT NO SUBFOLDERS  ").count(), 1);
     }
 
     #[test]
-    fn should_preserve_trailing_whitespace_in_banner() {
-        let output = "卷 系统 的文件夹 PATH 列表  \n  卷序列号为 2810-11C7\nC:.\n没有子文件夹  \n";
-        let banner = WinBanner::parse(output).expect("should parse successfully");
+    fn injected_banner_batch_empty_matches_legacy_success_bytes() {
+        let mut root = TreeNode::new(
+            PathBuf::from(r"C:\fixture"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        root.children.push(TreeNode::new(
+            PathBuf::from(r"C:\fixture\file.txt"),
+            EntryKind::File,
+            EntryMetadata::default(),
+        ));
+        let stats = test_outcome! {
+            tree: root,
+            duration: Duration::from_millis(100),
+            directory_count: 0,
+            file_count: 1,
+        };
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.path_explicitly_set = true;
+        config.scan.show_files = true;
+        let banner = distinctive_banner();
 
-        assert_eq!(banner.volume_line, "卷 系统 的文件夹 PATH 列表  ");
-        assert_eq!(banner.serial_line, "卷序列号为 2810-11C7");
-        assert_eq!(banner.no_subfolder, "没有子文件夹  ");
+        let result = render(&stats, &config, Some(&banner)).unwrap();
+
+        assert_eq!(
+            result,
+            concat!(
+                "DISTINCT VOLUME  \n",
+                "DISTINCT SERIAL\n",
+                "C:\\FIXTURE\n",
+                "    file.txt\n",
+                "    \n",
+                "DISTINCT NO SUBFOLDERS  \n",
+                "\n",
+            )
+        );
     }
 
     #[test]
-    fn should_parse_english_locale_banner() {
-        let output = "Folder PATH listing for volume OS\nVolume serial number is ABCD-1234\nC:.\nNo subfolders exist ";
-        let banner = WinBanner::parse(output).expect("should parse successfully");
+    fn injected_none_preserves_root_tree_and_report_bytes() {
+        let root = TreeNode::new(
+            PathBuf::from(r"C:\fixture"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        let stats = test_outcome! {
+            tree: root,
+            duration: Duration::from_millis(100),
+            directory_count: 0,
+            file_count: 0,
+        };
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.path_explicitly_set = true;
+        config.render.show_report = true;
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
 
-        assert_eq!(banner.volume_line, "Folder PATH listing for volume OS");
-        assert_eq!(banner.serial_line, "Volume serial number is ABCD-1234");
-        assert_eq!(banner.no_subfolder, "No subfolders exist ");
+        let stream = format!(
+            "{}{}{}",
+            renderer
+                .render_header(&config.root_path, config.path_explicitly_set, None)
+                .unwrap(),
+            renderer.render_empty_notice(false, false, None),
+            renderer.render_report(stats.visible_stats, stats.duration),
+        );
+        let batch = render(&stats, &config, None).unwrap();
+
+        let expected = "C:\\FIXTURE\n\n0 directory in 0.100s\n";
+        assert_eq!(stream, expected);
+        assert_eq!(batch, expected);
+        assert!(!stream.contains("DISTINCT"));
+        assert!(!batch.contains("DISTINCT"));
     }
 
     #[test]
-    fn should_fail_parsing_with_insufficient_lines() {
-        assert!(WinBanner::parse("only one line").is_err());
-        assert!(WinBanner::parse("line1\nline2").is_err());
-        assert!(WinBanner::parse("line1\nline2\nline3").is_err());
+    fn injected_empty_notice_with_subdirectories_is_exactly_empty() {
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.scan.show_files = true;
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
+
+        let output = renderer.render_empty_notice(true, true, Some(&distinctive_banner()));
+
+        assert_eq!(output, "");
+        assert!(!output.contains("DISTINCT NO SUBFOLDERS"));
     }
 
     #[test]
-    fn should_parse_exactly_4_lines() {
-        let output = "line1\nline2\nline3\nline4";
-        let banner = WinBanner::parse(output).expect("should parse 4 lines");
+    fn injected_banner_success_without_files_has_frozen_bytes() {
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.path_explicitly_set = true;
+        config.scan.show_files = true;
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
+        let banner = distinctive_banner();
 
-        assert_eq!(banner.volume_line, "line1");
-        assert_eq!(banner.serial_line, "line2");
-        assert_eq!(banner.no_subfolder, "line4");
+        let output = format!(
+            "{}{}",
+            renderer
+                .render_header(&config.root_path, config.path_explicitly_set, Some(&banner),)
+                .unwrap(),
+            renderer.render_empty_notice(false, false, Some(&banner)),
+        );
+
+        assert_eq!(
+            output,
+            "DISTINCT VOLUME  \nDISTINCT SERIAL\nC:\\FIXTURE\nDISTINCT NO SUBFOLDERS  \n\n"
+        );
     }
 
     #[test]
-    fn should_parse_more_than_4_lines() {
-        let output = "line1\nline2\nline3\nline4\nline5\nline6";
-        let banner = WinBanner::parse(output).expect("should parse with extra lines");
+    fn injected_no_indent_files_suppress_empty_notice_spacer() {
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.scan.show_files = true;
+        config.render.no_indent = true;
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
+        let banner = distinctive_banner();
 
-        assert_eq!(banner.volume_line, "line1");
-        assert_eq!(banner.serial_line, "line2");
-        assert_eq!(banner.no_subfolder, "line4");
+        let output = renderer.render_empty_notice(false, true, Some(&banner));
+
+        assert_eq!(output, "DISTINCT NO SUBFOLDERS  \n\n");
     }
 
     #[test]
-    fn should_fail_on_empty_input() {
-        assert!(WinBanner::parse("").is_err());
+    fn injected_none_files_have_frozen_spacer_bytes() {
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.scan.show_files = true;
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
+        let none_output = renderer.render_empty_notice(false, true, None);
+
+        assert_eq!(none_output, "    \n\n");
     }
 
     #[test]
-    fn should_parse_different_drive_banners() {
-        let output_c = "卷 系统 的文件夹 PATH 列表\n卷序列号为 1234-5678\nC:.\n没有子文件夹";
-        let output_d = "卷 数据 的文件夹 PATH 列表\n卷序列号为 ABCD-EF01\nD:.\n没有子文件夹";
+    fn injected_nested_file_and_directory_tree_has_frozen_connector_bytes() {
+        let beta = TreeNode::new(
+            PathBuf::from("root/alpha/beta"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
 
-        let banner_c = WinBanner::parse(output_c).expect("C drive parse");
-        let banner_d = WinBanner::parse(output_d).expect("D drive parse");
+        let mut alpha = TreeNode::new(
+            PathBuf::from("root/alpha"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        alpha.children.push(TreeNode::new(
+            PathBuf::from("root/alpha/inner.txt"),
+            EntryKind::File,
+            EntryMetadata::default(),
+        ));
+        alpha.children.push(beta);
 
-        assert_ne!(banner_c.volume_line, banner_d.volume_line);
-        assert_ne!(banner_c.serial_line, banner_d.serial_line);
+        let mut root = TreeNode::new(
+            PathBuf::from("root"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        root.children.push(TreeNode::new(
+            PathBuf::from("root/root.txt"),
+            EntryKind::File,
+            EntryMetadata::default(),
+        ));
+        root.children.push(alpha);
+        let stats = test_outcome! {
+            tree: root,
+            duration: Duration::from_millis(1),
+            directory_count: 2,
+            file_count: 2,
+        };
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.path_explicitly_set = true;
+        config.scan.show_files = true;
+
+        let output = render(&stats, &config, None).unwrap();
+
+        assert_eq!(
+            output,
+            concat!(
+                "C:\\FIXTURE\n",
+                "│   root.txt\n",
+                "│   \n",
+                "└───alpha\n",
+                "    │   inner.txt\n",
+                "    │   \n",
+                "    └───beta\n",
+            )
+        );
+    }
+
+    #[test]
+    fn banner_renderers_never_acquire_warn_or_fallback() {
+        let stats = test_outcome! {
+            tree: TreeNode::new(
+                PathBuf::from("root"),
+                EntryKind::Directory,
+                EntryMetadata::default(),
+            ),
+            duration: Duration::from_millis(1),
+            directory_count: 0,
+            file_count: 0,
+        };
+        let mut config = Config::with_root(PathBuf::from(r"C:\fixture"));
+        config.path_explicitly_set = true;
+        let banner = distinctive_banner();
+        assert_eq!(
+            render(&stats, &config, Some(&banner)).unwrap(),
+            concat!(
+                "DISTINCT VOLUME  \n",
+                "DISTINCT SERIAL\n",
+                "C:\\FIXTURE\n",
+                "DISTINCT NO SUBFOLDERS  \n",
+                "\n",
+            )
+        );
+        assert_eq!(render(&stats, &config, None).unwrap(), "C:\\FIXTURE\n\n");
+
+        let renderer = StreamRenderer::new(StreamRenderConfig::from_config(&config));
+        let error = renderer
+            .render_header(Path::new("relative"), false, Some(&banner))
+            .unwrap_err();
+        assert!(matches!(error, RenderError::InvalidPath { .. }));
+
+        let source = include_str!("render.rs");
+        for (start_marker, end_marker) in [
+            (
+                "pub fn render_header(",
+                "pub(crate) fn render_empty_notice(",
+            ),
+            ("pub(crate) fn render_empty_notice(", "pub fn render_entry("),
+            ("pub fn render(", "pub fn render_tree_only("),
+        ] {
+            let start = source
+                .find(start_marker)
+                .expect("pure injected render entry must exist");
+            let end = source[start..]
+                .find(end_marker)
+                .map(|offset| start + offset)
+                .expect("pure injected render entry boundary must exist");
+            for forbidden in [
+                "fetch",
+                "Command",
+                "tree.com",
+                "SystemRoot",
+                "std::fs",
+                "fs::",
+                "Warning:",
+            ] {
+                assert!(
+                    !source[start..end].contains(forbidden),
+                    "pure renderer contains {forbidden}: {start_marker}"
+                );
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -1713,12 +1668,308 @@ mod tests {
     // TreeChars Tests
     // ------------------------------------------------------------------------
 
+    fn assert_exact_tree_token(
+        actual: &str,
+        expected: &str,
+        expected_utf8: &[u8],
+        expected_utf16: &[u16],
+    ) {
+        assert_eq!(actual, expected);
+        assert_eq!(actual.as_bytes(), expected_utf8);
+        assert_eq!(actual.encode_utf16().collect::<Vec<_>>(), expected_utf16);
+        assert_eq!(actual.chars().count(), 4);
+        assert_eq!(actual.encode_utf16().count(), 4);
+    }
+
+    #[test]
+    fn native_unicode_tree_chars_are_exact() {
+        let chars = TreeChars::from_charset(CharsetMode::Unicode);
+
+        assert_exact_tree_token(
+            chars.branch,
+            "├───",
+            &[
+                0xe2, 0x94, 0x9c, 0xe2, 0x94, 0x80, 0xe2, 0x94, 0x80, 0xe2, 0x94, 0x80,
+            ],
+            &[0x251c, 0x2500, 0x2500, 0x2500],
+        );
+        assert_exact_tree_token(
+            chars.last_branch,
+            "└───",
+            &[
+                0xe2, 0x94, 0x94, 0xe2, 0x94, 0x80, 0xe2, 0x94, 0x80, 0xe2, 0x94, 0x80,
+            ],
+            &[0x2514, 0x2500, 0x2500, 0x2500],
+        );
+        assert_exact_tree_token(
+            chars.vertical,
+            "│   ",
+            &[0xe2, 0x94, 0x82, 0x20, 0x20, 0x20],
+            &[0x2502, 0x0020, 0x0020, 0x0020],
+        );
+        assert_exact_tree_token(
+            chars.space,
+            "    ",
+            &[0x20, 0x20, 0x20, 0x20],
+            &[0x0020, 0x0020, 0x0020, 0x0020],
+        );
+    }
+
+    #[test]
+    fn native_ascii_tree_chars_are_exact() {
+        let chars = TreeChars::from_charset(CharsetMode::Ascii);
+
+        assert_exact_tree_token(
+            chars.branch,
+            "+---",
+            &[0x2b, 0x2d, 0x2d, 0x2d],
+            &[0x002b, 0x002d, 0x002d, 0x002d],
+        );
+        assert_exact_tree_token(
+            chars.last_branch,
+            "\\---",
+            &[0x5c, 0x2d, 0x2d, 0x2d],
+            &[0x005c, 0x002d, 0x002d, 0x002d],
+        );
+        assert_exact_tree_token(
+            chars.vertical,
+            "|   ",
+            &[0x7c, 0x20, 0x20, 0x20],
+            &[0x007c, 0x0020, 0x0020, 0x0020],
+        );
+        assert_exact_tree_token(
+            chars.space,
+            "    ",
+            &[0x20, 0x20, 0x20, 0x20],
+            &[0x0020, 0x0020, 0x0020, 0x0020],
+        );
+    }
+
+    #[test]
+    fn native_charset_mode_and_tree_chars_are_one_exact_contract() {
+        for charset in [CharsetMode::Unicode, CharsetMode::Ascii] {
+            let chars = TreeChars::from_charset(charset);
+            assert_eq!(chars.branch, charset.branch());
+            assert_eq!(chars.last_branch, charset.last_branch());
+            assert_eq!(chars.vertical, charset.vertical());
+            assert_eq!(chars.space, charset.indent());
+        }
+    }
+
+    fn native_renderer_fixture(charset: CharsetMode) -> (ScanOutcome<TreeNode>, Config, WinBanner) {
+        let mut nested = TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\alpha\nested"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        nested.children.push(TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\alpha\nested\nested.txt"),
+            EntryKind::File,
+            EntryMetadata::default(),
+        ));
+
+        let mut alpha = TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\alpha"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        alpha.children.push(TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\alpha\alpha.txt"),
+            EntryKind::File,
+            EntryMetadata::default(),
+        ));
+        alpha.children.push(nested);
+        alpha.children.push(TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\alpha\final"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        ));
+
+        let mut root = TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        root.children.push(TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\root.txt"),
+            EntryKind::File,
+            EntryMetadata::default(),
+        ));
+        root.children.push(alpha);
+        root.children.push(TreeNode::new(
+            PathBuf::from(r"C:\FIXTURE\omega"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        ));
+
+        let outcome = test_outcome! {
+            tree: root,
+            duration: Duration::ZERO,
+            directory_count: 4,
+            file_count: 3,
+        };
+        let mut config = Config::with_root(PathBuf::from(r"C:\FIXTURE"));
+        config.path_explicitly_set = true;
+        config.scan.show_files = true;
+        config.render.charset = charset;
+        let banner = WinBanner {
+            volume_line: "FROZEN VOLUME LINE  ".to_string(),
+            serial_line: "FROZEN SERIAL 12345678 ABCD:EF01".to_string(),
+            no_subfolder: "FROZEN NO SUBFOLDERS  ".to_string(),
+        };
+
+        (outcome, config, banner)
+    }
+
+    fn render_native_stream_fixture(config: &Config, banner: &WinBanner) -> Vec<u8> {
+        fn entry(
+            path: &str,
+            kind: EntryKind,
+            depth: usize,
+            is_last: bool,
+            has_more_dirs: bool,
+        ) -> StreamEntry {
+            StreamEntry {
+                path: PathBuf::from(path),
+                name: Path::new(path)
+                    .file_name()
+                    .expect("fixture entry has a name")
+                    .to_string_lossy()
+                    .into_owned(),
+                kind,
+                metadata: EntryMetadata::default(),
+                depth,
+                is_last,
+                is_file: kind == EntryKind::File,
+                has_more_dirs,
+            }
+        }
+
+        fn append_entry(output: &mut String, renderer: &mut StreamRenderer, entry: StreamEntry) {
+            output.push_str(&renderer.render_entry(&entry));
+            output.push('\n');
+        }
+
+        let mut renderer = StreamRenderer::new(StreamRenderConfig::from_config(config));
+        let mut output = renderer
+            .render_header(&config.root_path, config.path_explicitly_set, Some(banner))
+            .unwrap();
+
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(r"C:\FIXTURE\root.txt", EntryKind::File, 0, false, true),
+        );
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(r"C:\FIXTURE\alpha", EntryKind::Directory, 0, false, true),
+        );
+        renderer.push_level(true);
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(
+                r"C:\FIXTURE\alpha\alpha.txt",
+                EntryKind::File,
+                1,
+                false,
+                true,
+            ),
+        );
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(
+                r"C:\FIXTURE\alpha\nested",
+                EntryKind::Directory,
+                1,
+                false,
+                true,
+            ),
+        );
+        renderer.push_level(true);
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(
+                r"C:\FIXTURE\alpha\nested\nested.txt",
+                EntryKind::File,
+                2,
+                true,
+                false,
+            ),
+        );
+        if let Some(trailing) = renderer.pop_level() {
+            output.push_str(&trailing);
+            output.push('\n');
+        }
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(
+                r"C:\FIXTURE\alpha\final",
+                EntryKind::Directory,
+                1,
+                true,
+                false,
+            ),
+        );
+        if let Some(trailing) = renderer.pop_level() {
+            output.push_str(&trailing);
+            output.push('\n');
+        }
+        append_entry(
+            &mut output,
+            &mut renderer,
+            entry(r"C:\FIXTURE\omega", EntryKind::Directory, 0, true, false),
+        );
+
+        output.into_bytes()
+    }
+
+    #[test]
+    fn native_unicode_renderer_matches_exact_golden() {
+        let (outcome, config, banner) = native_renderer_fixture(CharsetMode::Unicode);
+        let actual = render(&outcome, &config, Some(&banner))
+            .unwrap()
+            .into_bytes();
+        assert_eq!(
+            actual,
+            include_bytes!("../tests/golden/native-unicode-tree.txt")
+        );
+    }
+
+    #[test]
+    fn native_ascii_renderer_matches_exact_golden() {
+        let (outcome, config, banner) = native_renderer_fixture(CharsetMode::Ascii);
+        let actual = render(&outcome, &config, Some(&banner))
+            .unwrap()
+            .into_bytes();
+        assert_eq!(
+            actual,
+            include_bytes!("../tests/golden/native-ascii-tree.txt")
+        );
+    }
+
+    #[test]
+    fn native_streaming_and_batch_bytes_are_identical() {
+        for charset in [CharsetMode::Unicode, CharsetMode::Ascii] {
+            let (outcome, config, banner) = native_renderer_fixture(charset);
+            let batch = render(&outcome, &config, Some(&banner))
+                .unwrap()
+                .into_bytes();
+            let streaming = render_native_stream_fixture(&config, &banner);
+            assert_eq!(streaming, batch, "{charset:?}");
+        }
+    }
+
     #[test]
     fn should_create_unicode_tree_chars() {
         let chars = TreeChars::from_charset(CharsetMode::Unicode);
-        assert_eq!(chars.branch, "├─");
-        assert_eq!(chars.last_branch, "└─");
-        assert_eq!(chars.vertical, "│  ");
+        assert_eq!(chars.branch, "├───");
+        assert_eq!(chars.last_branch, "└───");
+        assert_eq!(chars.vertical, "│   ");
         assert_eq!(chars.space, "    ");
     }
 
@@ -1764,7 +2015,7 @@ mod tests {
 
         let line = renderer.render_entry(&entry);
         assert!(line.contains("test.txt"));
-        assert!(line.contains("└─"));
+        assert!(line.contains("└───"));
     }
 
     #[test]
@@ -1785,7 +2036,7 @@ mod tests {
         };
 
         let line = renderer.render_entry(&entry);
-        assert!(line.contains("├─"));
+        assert!(line.contains("├───"));
     }
 
     #[test]
@@ -1941,7 +2192,13 @@ mod tests {
         let render_config = StreamRenderConfig::from_config(&config);
         let renderer = StreamRenderer::new(render_config);
 
-        let report = renderer.render_report(5, 20, Duration::from_millis(100));
+        let report = renderer.render_report(
+            VisibleStats {
+                directories: 5,
+                files: 20,
+            },
+            Duration::from_millis(100),
+        );
 
         assert!(report.contains("5 directory"));
         assert!(report.contains("20 files"));
@@ -1956,7 +2213,13 @@ mod tests {
         let render_config = StreamRenderConfig::from_config(&config);
         let renderer = StreamRenderer::new(render_config);
 
-        let report = renderer.render_report(5, 0, Duration::from_millis(50));
+        let report = renderer.render_report(
+            VisibleStats {
+                directories: 5,
+                files: 0,
+            },
+            Duration::from_millis(50),
+        );
 
         assert!(report.contains("5 directory"));
         assert!(!report.contains("files"));
@@ -2074,15 +2337,15 @@ mod tests {
         let mut config = Config::with_root(PathBuf::from("test_root"));
         config.render.no_win_banner = true;
         config.scan.show_files = true;
-        config.path_explicitly_set = false;
+        config.path_explicitly_set = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("src"));
-        assert!(result.content.contains("main.rs"));
-        assert!(result.content.contains("Cargo.toml"));
-        assert_eq!(result.directory_count, 1);
-        assert_eq!(result.file_count, 3);
+        assert!(result.contains("src"));
+        assert!(result.contains("main.rs"));
+        assert!(result.contains("Cargo.toml"));
+        assert_eq!(stats.visible_stats.directories, 1);
+        assert_eq!(stats.visible_stats.files, 3);
     }
 
     #[test]
@@ -2095,9 +2358,9 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("+--") || result.content.contains("\\--"));
+        assert!(result.contains("+--") || result.contains("\\--"));
     }
 
     #[test]
@@ -2110,11 +2373,11 @@ mod tests {
         config.render.no_indent = true;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(!result.content.contains("├"));
-        assert!(!result.content.contains("└"));
-        assert!(!result.content.contains("+--"));
+        assert!(!result.contains("├"));
+        assert!(!result.contains("└"));
+        assert!(!result.contains("+--"));
     }
 
     #[test]
@@ -2127,9 +2390,9 @@ mod tests {
         config.render.show_size = true;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("1024") || result.content.contains("2048"));
+        assert!(result.contains("1024") || result.contains("2048"));
     }
 
     #[test]
@@ -2143,9 +2406,9 @@ mod tests {
         config.render.human_readable = true;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("KB") || result.content.contains("B"));
+        assert!(result.contains("KB") || result.contains("B"));
     }
 
     #[test]
@@ -2158,10 +2421,10 @@ mod tests {
         config.render.show_report = true;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("directory"));
-        assert!(result.content.contains("files"));
+        assert!(result.contains("directory"));
+        assert!(result.contains("files"));
     }
 
     #[test]
@@ -2173,11 +2436,11 @@ mod tests {
         config.render.no_win_banner = true;
         config.scan.show_files = false;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(!result.content.contains("main.rs"));
-        assert!(!result.content.contains("Cargo.toml"));
-        assert!(result.content.contains("src"));
+        assert!(!result.contains("main.rs"));
+        assert!(!result.contains("Cargo.toml"));
+        assert!(result.contains("src"));
     }
 
     // ------------------------------------------------------------------------
@@ -2224,23 +2487,23 @@ mod tests {
     }
 
     #[test]
-    fn should_extract_drive_letter_from_normal_path() {
+    fn should_extract_implicit_display_drive_from_normal_path() {
         let path = Path::new(r"C:\Windows");
-        let drive = extract_drive_letter(path).unwrap();
+        let drive = implicit_display_drive(path).unwrap();
         assert_eq!(drive, 'C');
     }
 
     #[test]
-    fn should_extract_drive_letter_and_uppercase() {
+    fn should_extract_implicit_display_drive_and_uppercase() {
         let path = Path::new(r"d:\data");
-        let drive = extract_drive_letter(path).unwrap();
+        let drive = implicit_display_drive(path).unwrap();
         assert_eq!(drive, 'D');
     }
 
     #[test]
-    fn should_fail_extracting_drive_from_relative_path() {
+    fn should_fail_extracting_implicit_display_drive_from_relative_path() {
         let path = Path::new("relative/path");
-        let result = extract_drive_letter(path);
+        let result = implicit_display_drive(path);
         assert!(result.is_err());
     }
 
@@ -2418,22 +2681,6 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // RenderResult Tests
-    // ------------------------------------------------------------------------
-
-    #[test]
-    fn should_create_render_result() {
-        let result = RenderResult {
-            content: "test".to_string(),
-            directory_count: 5,
-            file_count: 10,
-        };
-        assert_eq!(result.content, "test");
-        assert_eq!(result.directory_count, 5);
-        assert_eq!(result.file_count, 10);
-    }
-
-    // ------------------------------------------------------------------------
     // File vs Directory Rendering Tests
     // ------------------------------------------------------------------------
 
@@ -2459,7 +2706,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 1,
@@ -2470,9 +2717,9 @@ mod tests {
         config.render.no_win_banner = true;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        let lines: Vec<&str> = result.content.lines().collect();
+        let lines: Vec<&str> = result.lines().collect();
         let file_line = lines.iter().find(|l| l.contains("file.txt")).unwrap();
         assert!(!file_line.contains("├"), "file should not use ├");
         assert!(!file_line.contains("└"), "file should not use └");
@@ -2522,18 +2769,18 @@ mod tests {
         config.render.show_disk_usage = true;
         config.render.show_size = true;
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 1,
             file_count: 0,
         };
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("1024") || result.content.contains("1.0 KB"));
-        assert!(!result.content.contains("file.txt"));
-        assert!(result.content.contains("subdir"));
+        assert!(result.contains("1024") || result.contains("1.0 KB"));
+        assert!(!result.contains("file.txt"));
+        assert!(result.contains("subdir"));
     }
 
     #[test]
@@ -2543,6 +2790,7 @@ mod tests {
             EntryKind::Directory,
             EntryMetadata::default(),
         );
+        dir2.disk_usage = Some(5);
         dir2.children.push(TreeNode::new(
             PathBuf::from("root/dir1/dir2/file.txt"),
             EntryKind::File,
@@ -2557,6 +2805,7 @@ mod tests {
             EntryKind::Directory,
             EntryMetadata::default(),
         );
+        dir1.disk_usage = Some(5);
         dir1.children.push(dir2);
 
         let mut root = TreeNode::new(
@@ -2564,16 +2813,16 @@ mod tests {
             EntryKind::Directory,
             EntryMetadata::default(),
         );
+        root.disk_usage = Some(5);
         root.children.push(dir1);
 
-        root.compute_disk_usage();
         let directory_count = root.count_directories();
         let file_count = root.count_files();
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(1),
-            directory_count,
-            file_count,
+            directory_count: directory_count,
+            file_count: file_count,
         };
 
         let mut config = Config::with_root(PathBuf::from("root"));
@@ -2585,12 +2834,74 @@ mod tests {
         config.scan.show_files = false;
         config.scan.max_depth = Some(1);
 
-        let rendered = render(&stats, &config).content;
+        let rendered = render(&stats, &config, None).unwrap();
 
         assert!(rendered.contains("dir1"));
         assert!(!rendered.contains("dir2"));
         assert!(!rendered.contains("file.txt"));
         assert!(rendered.contains("5"));
+    }
+
+    #[test]
+    fn disk_usage_lines_use_precomputed_values_without_traversal() {
+        fn directory(path: &str, disk_usage: u64) -> TreeNode {
+            let mut node = TreeNode::new(
+                PathBuf::from(path),
+                EntryKind::Directory,
+                EntryMetadata::default(),
+            );
+            node.disk_usage = Some(disk_usage);
+            node
+        }
+
+        let mut ordinary = directory("root/ordinary", 101);
+        ordinary.children.push(TreeNode::new(
+            PathBuf::from("root/ordinary/beyond-boundary-sentinel.bin"),
+            EntryKind::File,
+            EntryMetadata {
+                size: 9_999,
+                ..Default::default()
+            },
+        ));
+
+        let mut root = directory("root", 701);
+        root.children = vec![
+            ordinary,
+            directory("root/empty", 202),
+            directory("root/faulted", 303),
+            directory("root/reparse", 404),
+        ];
+
+        let mut config = Config::with_root(PathBuf::from("root"));
+        config.batch_mode = true;
+        config.render.show_disk_usage = true;
+        config.render.human_readable = false;
+        config.scan.max_depth = Some(1);
+        config.scan.show_files = true;
+
+        let rendered = render_tree_only(&root, &config);
+        let expected = concat!(
+            "root        701\n",
+            "├───ordinary        101\n",
+            "├───empty        202\n",
+            "├───faulted        303\n",
+            "└───reparse        404\n",
+        );
+        assert_eq!(rendered, expected);
+        assert!(!rendered.contains("beyond-boundary-sentinel"));
+
+        assert_eq!(root.disk_usage, Some(701));
+        assert_eq!(root.children[0].disk_usage, Some(101));
+        assert_eq!(root.children[0].children[0].metadata.size, 9_999);
+        assert_eq!(root.children[0].children[0].disk_usage, None);
+
+        let mut value_mutation = root.clone();
+        value_mutation.children[1].disk_usage = Some(203);
+        assert_ne!(render_tree_only(&value_mutation, &config), expected);
+
+        let mut order_mutation = root.clone();
+        order_mutation.children.swap(0, 1);
+        assert_ne!(render_tree_only(&order_mutation, &config), expected);
     }
 
     // ------------------------------------------------------------------------
@@ -2638,7 +2949,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 2,
@@ -2650,8 +2961,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let dir1_idx = lines.iter().position(|l| l.contains("dir1")).unwrap();
 
@@ -2696,7 +3007,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 1,
@@ -2708,8 +3019,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let dir1_idx = lines.iter().position(|l| l.contains("dir1")).unwrap();
         assert!(lines[dir1_idx + 1].contains("file.txt"));
@@ -2751,7 +3062,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 2,
@@ -2763,8 +3074,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = false;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let dir1_idx = lines.iter().position(|l| l.contains("dir1")).unwrap();
         let dir2_idx = lines.iter().position(|l| l.contains("dir2")).unwrap();
@@ -2823,7 +3134,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 3,
@@ -2835,8 +3146,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let v1_idx = lines.iter().position(|l| l.contains("v1.md")).unwrap();
         let v1_line = lines[v1_idx];
@@ -2899,7 +3210,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 3,
@@ -2911,8 +3222,8 @@ mod tests {
         config.render.charset = CharsetMode::Unicode;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let v1_idx = lines.iter().position(|l| l.contains("v1.md")).unwrap();
         let v1_line = lines[v1_idx];
@@ -2981,7 +3292,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 4,
@@ -2993,8 +3304,8 @@ mod tests {
         config.render.charset = CharsetMode::Unicode;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let child2_idx = lines.iter().position(|l| l.contains("child2")).unwrap();
 
@@ -3080,7 +3391,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 4,
@@ -3092,8 +3403,8 @@ mod tests {
         config.render.charset = CharsetMode::Unicode;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         for i in 0..lines.len().saturating_sub(1) {
             let current_is_trailing = !lines[i].is_empty()
@@ -3168,7 +3479,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 3,
@@ -3180,22 +3491,22 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("dir1"));
-        assert!(result.content.contains("file1.txt"));
-        assert!(result.content.contains("subdir"));
-        assert!(result.content.contains("file2.txt"));
-        assert!(result.content.contains("dir2"));
-        assert!(result.content.contains("file3.txt"));
+        assert!(result.contains("dir1"));
+        assert!(result.contains("file1.txt"));
+        assert!(result.contains("subdir"));
+        assert!(result.contains("file2.txt"));
+        assert!(result.contains("dir2"));
+        assert!(result.contains("file3.txt"));
 
-        let lines: Vec<&str> = result.content.lines().collect();
+        let lines: Vec<&str> = result.lines().collect();
         let dir2_idx = lines.iter().position(|l| l.contains("\\---dir2")).unwrap();
 
         let before_dir2 = lines[dir2_idx - 1];
         assert!(
             before_dir2.starts_with("|"),
-            "should have | placeholder before dir2, got: '{}'",
+            "should have | continuation before dir2, got: '{}'",
             before_dir2
         );
     }
@@ -3225,7 +3536,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 2,
@@ -3237,8 +3548,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = false;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let dir1_idx = lines.iter().position(|l| l.contains("dir1")).unwrap();
         let subdir_idx = lines.iter().position(|l| l.contains("subdir")).unwrap();
@@ -3304,7 +3615,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 4,
@@ -3316,8 +3627,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let file_idx = lines
             .iter()
@@ -3407,7 +3718,7 @@ mod tests {
 
         sort_tree(&mut root, false);
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 4,
@@ -3419,8 +3730,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         for i in 0..lines.len().saturating_sub(1) {
             let current = lines[i];
@@ -3474,7 +3785,7 @@ mod tests {
             EntryMetadata::default(),
         ));
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 0,
@@ -3486,8 +3797,8 @@ mod tests {
         config.render.charset = CharsetMode::Ascii;
         config.scan.show_files = true;
 
-        let result = render(&stats, &config);
-        let lines: Vec<&str> = result.content.lines().collect();
+        let result = render(&stats, &config, None).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
 
         let c_idx = lines.iter().position(|l| l.contains("c.txt")).unwrap();
         assert!(
@@ -3718,17 +4029,15 @@ mod tests {
         config.render.path_mode = PathMode::Full;
         config.scan.show_files = true;
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 0,
             file_count: 1,
         };
 
-        let result = render(&stats, &config);
-        assert!(
-            result.content.contains("root/file.txt") || result.content.contains("root\\file.txt")
-        );
+        let result = render(&stats, &config, None).unwrap();
+        assert!(result.contains("root/file.txt") || result.contains("root\\file.txt"));
     }
 
     #[test]
@@ -3742,17 +4051,17 @@ mod tests {
         let mut config = Config::with_root(PathBuf::from("empty"));
         config.render.no_win_banner = true;
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(1),
             directory_count: 0,
             file_count: 0,
         };
 
-        let result = render(&stats, &config);
-        assert!(!result.content.is_empty());
-        assert_eq!(result.directory_count, 0);
-        assert_eq!(result.file_count, 0);
+        let result = render(&stats, &config, None).unwrap();
+        assert!(!result.is_empty());
+        assert_eq!(stats.visible_stats.directories, 0);
+        assert_eq!(stats.visible_stats.files, 0);
     }
 
     #[test]
@@ -3779,16 +4088,16 @@ mod tests {
         config.render.show_date = true;
         config.scan.show_files = true;
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 0,
             file_count: 1,
         };
 
-        let result = render(&stats, &config);
-        assert!(result.content.contains("-"));
-        assert!(result.content.contains(":"));
+        let result = render(&stats, &config, None).unwrap();
+        assert!(result.contains("-"));
+        assert!(result.contains(":"));
     }
 
     #[test]
@@ -3823,18 +4132,18 @@ mod tests {
         config.scan.max_depth = Some(1);
         config.scan.show_files = true;
 
-        let stats = ScanStats {
+        let stats = test_outcome! {
             tree: root,
             duration: Duration::from_millis(100),
             directory_count: 2,
             file_count: 1,
         };
 
-        let result = render(&stats, &config);
+        let result = render(&stats, &config, None).unwrap();
 
-        assert!(result.content.contains("level1"));
-        assert!(!result.content.contains("level2"));
-        assert!(!result.content.contains("file.txt"));
+        assert!(result.contains("level1"));
+        assert!(!result.contains("level2"));
+        assert!(!result.contains("file.txt"));
     }
 
     #[test]
@@ -3907,7 +4216,13 @@ mod tests {
         let render_config = StreamRenderConfig::from_config(&config);
         let renderer = StreamRenderer::new(render_config);
 
-        let report = renderer.render_report(5, 10, Duration::from_millis(100));
+        let report = renderer.render_report(
+            VisibleStats {
+                directories: 5,
+                files: 10,
+            },
+            Duration::from_millis(100),
+        );
         assert!(report.is_empty());
     }
 
@@ -3974,16 +4289,18 @@ mod tests {
         config.scan.show_files = true;
 
         let batch_result = render(
-            &ScanStats {
+            &test_outcome! {
                 tree: root,
                 duration: Duration::from_millis(100),
                 directory_count: 2,
                 file_count: 1,
             },
             &config,
-        );
+            None,
+        )
+        .unwrap();
 
-        let lines: Vec<&str> = batch_result.content.lines().collect();
+        let lines: Vec<&str> = batch_result.lines().collect();
         let child_idx = lines.iter().position(|l| l.contains("child")).unwrap();
 
         if child_idx > 0 {
@@ -4006,7 +4323,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_between_batch_and_stream_modes() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4043,8 +4360,8 @@ mod tests {
         batch_config.render.show_report = false;
 
         // Run batch scan
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         // Configure for stream mode (same settings)
         let mut stream_config = Config::with_root(root.to_path_buf());
@@ -4060,9 +4377,13 @@ mod tests {
         let mut renderer = StreamRenderer::new(stream_render_config);
 
         // Render header
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4081,7 +4402,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         // Normalize outputs for comparison (remove trailing whitespace from each line)
@@ -4092,7 +4413,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         // Compare line by line
@@ -4124,7 +4445,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_ascii_charset() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4145,8 +4466,8 @@ mod tests {
         batch_config.scan.show_files = true;
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         // Stream mode with ASCII
         let mut stream_config = Config::with_root(root.to_path_buf());
@@ -4160,9 +4481,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4181,7 +4506,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         let normalize = |s: &str| -> Vec<String> {
@@ -4191,7 +4516,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         assert_eq!(
@@ -4202,7 +4527,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_directories_only() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4224,8 +4549,8 @@ mod tests {
         batch_config.scan.show_files = false; // directories only
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         // Stream mode - directories only
         let mut stream_config = Config::with_root(root.to_path_buf());
@@ -4239,9 +4564,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4260,7 +4589,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         let normalize = |s: &str| -> Vec<String> {
@@ -4270,7 +4599,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         // Verify no file names appear in output
@@ -4290,7 +4619,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_depth_limit() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4321,8 +4650,8 @@ mod tests {
         batch_config.scan.max_depth = Some(2);
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         // Stream mode with depth limit
         let mut stream_config = Config::with_root(root.to_path_buf());
@@ -4337,9 +4666,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4358,7 +4691,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         let normalize = |s: &str| -> Vec<String> {
@@ -4368,7 +4701,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         // Verify depth limit is respected
@@ -4388,7 +4721,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_trailing_lines_between_modes() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4412,8 +4745,8 @@ mod tests {
         batch_config.scan.show_files = true;
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         let mut stream_config = Config::with_root(root.to_path_buf());
         stream_config.batch_mode = false;
@@ -4426,9 +4759,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4447,7 +4784,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         // Extract trailing lines (lines with only whitespace and │)
@@ -4459,7 +4796,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_trailing = extract_trailing_lines(&batch_result.content);
+        let batch_trailing = extract_trailing_lines(&batch_result);
         let stream_trailing = extract_trailing_lines(&stream_output);
 
         assert_eq!(
@@ -4496,7 +4833,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_file_sizes() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4517,8 +4854,8 @@ mod tests {
         batch_config.render.human_readable = true;
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         let mut stream_config = Config::with_root(root.to_path_buf());
         stream_config.batch_mode = false;
@@ -4533,9 +4870,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4554,7 +4895,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         let normalize = |s: &str| -> Vec<String> {
@@ -4564,7 +4905,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         // Verify sizes are present
@@ -4581,7 +4922,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_empty_directories() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4603,8 +4944,8 @@ mod tests {
         batch_config.scan.show_files = true;
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         let mut stream_config = Config::with_root(root.to_path_buf());
         stream_config.batch_mode = false;
@@ -4617,9 +4958,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4638,7 +4983,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         let normalize = |s: &str| -> Vec<String> {
@@ -4648,7 +4993,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         assert_eq!(
@@ -4659,7 +5004,7 @@ mod tests {
 
     #[test]
     fn should_produce_consistent_output_with_no_indent_mode() {
-        use crate::scan::{StreamEvent, scan, scan_streaming};
+        use crate::scan::{StreamEvent, scan_streaming};
         use std::fs;
         use tempfile::TempDir;
 
@@ -4680,8 +5025,8 @@ mod tests {
         batch_config.scan.show_files = true;
         batch_config.render.show_report = false;
 
-        let batch_stats = scan(&batch_config).expect("batch scan should succeed");
-        let batch_result = render(&batch_stats, &batch_config);
+        let batch_stats = scan_stats(&batch_config, &ScanExclusions::default());
+        let batch_result = render(&batch_stats, &batch_config, None).unwrap();
 
         let mut stream_config = Config::with_root(root.to_path_buf());
         stream_config.batch_mode = false;
@@ -4695,9 +5040,13 @@ mod tests {
         let stream_render_config = StreamRenderConfig::from_config(&stream_config);
         let mut renderer = StreamRenderer::new(stream_render_config);
 
-        stream_output.push_str(&renderer.render_header(root, stream_config.path_explicitly_set));
+        stream_output.push_str(
+            &renderer
+                .render_header(root, stream_config.path_explicitly_set, None)
+                .unwrap(),
+        );
 
-        let _ = scan_streaming(&stream_config, |event| {
+        let _ = scan_streaming(&stream_config, &ScanExclusions::default(), |event| {
             match event {
                 StreamEvent::Entry(ref entry) => {
                     let line = renderer.render_entry(&entry.clone());
@@ -4716,7 +5065,7 @@ mod tests {
                     }
                 }
             }
-            Ok(())
+            Ok(StreamControl::Continue)
         });
 
         let normalize = |s: &str| -> Vec<String> {
@@ -4726,7 +5075,7 @@ mod tests {
                 .collect()
         };
 
-        let batch_lines = normalize(&batch_result.content);
+        let batch_lines = normalize(&batch_result);
         let stream_lines = normalize(&stream_output);
 
         // Verify no branch characters in no-indent mode
@@ -4741,6 +5090,193 @@ mod tests {
         assert_eq!(
             batch_lines, stream_lines,
             "no-indent output should be identical between batch and stream modes"
+        );
+    }
+
+    #[test]
+    fn streaming_visible_report_adapter_is_exact() {
+        let mut files_config = Config::default();
+        files_config.render.show_report = true;
+        files_config.scan.show_files = true;
+        let files_renderer = StreamRenderer::new(StreamRenderConfig::from_config(&files_config));
+        let large = u64::from(u32::MAX) + 17;
+        assert_eq!(
+            files_renderer.render_report(
+                VisibleStats {
+                    directories: large,
+                    files: large + 1,
+                },
+                Duration::from_millis(1_500),
+            ),
+            "4294967312 directory, 4294967313 files in 1.500s\n"
+        );
+        assert_eq!(
+            files_renderer.render_report(
+                VisibleStats {
+                    directories: 5,
+                    files: 10,
+                },
+                Duration::from_millis(100),
+            ),
+            files_renderer.render_report(
+                VisibleStats {
+                    directories: 5,
+                    files: 10,
+                },
+                Duration::from_millis(100),
+            )
+        );
+
+        let mut directories_config = Config::default();
+        directories_config.render.show_report = true;
+        directories_config.scan.show_files = false;
+        let directories_renderer =
+            StreamRenderer::new(StreamRenderConfig::from_config(&directories_config));
+        assert_eq!(
+            directories_renderer.render_report(
+                VisibleStats {
+                    directories: large,
+                    files: large + 1,
+                },
+                Duration::from_millis(2_250),
+            ),
+            "4294967312 directory in 2.250s\n"
+        );
+        assert_eq!(
+            directories_renderer.render_report(
+                VisibleStats {
+                    directories: 5,
+                    files: 10,
+                },
+                Duration::from_millis(100),
+            ),
+            directories_renderer.render_report(
+                VisibleStats {
+                    directories: 5,
+                    files: 10,
+                },
+                Duration::from_millis(100),
+            )
+        );
+    }
+
+    #[test]
+    fn disk_usage_visible_report_uses_outcome_stats_only() {
+        let mut nested = TreeNode::new(
+            PathBuf::from("visible/ordinary"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        nested.children.push(TreeNode::new(
+            PathBuf::from("visible/ordinary/measure-only-sentinel.bin"),
+            EntryKind::File,
+            EntryMetadata {
+                size: 9_999,
+                ..Default::default()
+            },
+        ));
+        let mut tree = TreeNode::new(
+            PathBuf::from("visible"),
+            EntryKind::Directory,
+            EntryMetadata::default(),
+        );
+        tree.children.push(nested);
+        tree.children.push(TreeNode::new(
+            PathBuf::from("visible/collect-only.bin"),
+            EntryKind::File,
+            EntryMetadata {
+                size: 8_888,
+                ..Default::default()
+            },
+        ));
+
+        let outcome = crate::scan::ScanOutcome {
+            value: tree,
+            visible_stats: VisibleStats {
+                directories: 7,
+                files: 11,
+            },
+            diagnostics: Vec::new(),
+            complete: true,
+            duration: Duration::from_millis(1_250),
+        };
+
+        let mut files_config = Config::default();
+        files_config.render.show_report = true;
+        files_config.scan.show_files = true;
+        let files_renderer = StreamRenderer::new(StreamRenderConfig::from_config(&files_config));
+        let files_report = files_renderer.render_report(outcome.visible_stats, outcome.duration);
+        assert_eq!(files_report, "7 directory, 11 files in 1.250s\n");
+
+        let recounted = files_renderer.render_report(
+            VisibleStats {
+                directories: u64::try_from(outcome.value.count_directories())
+                    .expect("fixture directory count should fit u64"),
+                files: u64::try_from(outcome.value.count_files())
+                    .expect("fixture file count should fit u64"),
+            },
+            outcome.duration,
+        );
+        assert_ne!(recounted, files_report);
+        assert_ne!(
+            files_renderer.render_report(
+                VisibleStats {
+                    directories: outcome.visible_stats.directories + 1,
+                    ..outcome.visible_stats
+                },
+                outcome.duration,
+            ),
+            files_report
+        );
+
+        let mut directories_config = Config::default();
+        directories_config.render.show_report = true;
+        directories_config.scan.show_files = false;
+        let directories_renderer =
+            StreamRenderer::new(StreamRenderConfig::from_config(&directories_config));
+        let directories_report =
+            directories_renderer.render_report(outcome.visible_stats, outcome.duration);
+        assert_eq!(directories_report, "7 directory in 1.250s\n");
+        assert!(!directories_report.contains("files"));
+        assert!(!directories_report.contains("measure-only-sentinel"));
+        assert!(!directories_report.contains("collect-only"));
+    }
+
+    #[test]
+    fn scanner_outcome_and_visible_stats_are_the_only_text_contracts() {
+        let outcome = ScanOutcome {
+            value: TreeNode::new(
+                PathBuf::from("C:/task6-render"),
+                EntryKind::Directory,
+                EntryMetadata::default(),
+            ),
+            visible_stats: VisibleStats {
+                directories: 4_294_967_312,
+                files: 4_294_967_313,
+            },
+            diagnostics: Vec::new(),
+            complete: false,
+            duration: Duration::from_millis(1_500),
+        };
+        let mut config = Config::with_root(outcome.value.path.clone());
+        config.render.no_win_banner = true;
+        config.render.show_report = true;
+        config.scan.show_files = true;
+
+        let rendered = render(&outcome, &config, None).unwrap();
+        let _: u64 = outcome.visible_stats.directories;
+        let _: u64 = outcome.visible_stats.files;
+        assert_eq!(
+            rendered,
+            concat!(
+                "C:/TASK6-RENDER\n\n",
+                "4294967312 directory, 4294967313 files in 1.500s\n",
+            )
+        );
+        assert_eq!(
+            StreamRenderer::new(StreamRenderConfig::from_config(&config))
+                .render_report(outcome.visible_stats, outcome.duration),
+            "4294967312 directory, 4294967313 files in 1.500s\n"
         );
     }
 }

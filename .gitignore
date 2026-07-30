@@ -68,6 +68,8 @@ $RECYCLE.BIN/
 target/
 **/target/
 
+# Codex isolated implementation worktrees
+.worktrees/
 
-.github/
+
 .release/
