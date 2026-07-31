@@ -3,6 +3,7 @@
 # ------------------------------------------------------------
 # Cargo build output
 /target/
+/target-*/
 
 # Rustfmt backup files (rare, but possible)
 **/*.rs.bk

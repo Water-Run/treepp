@@ -1,4 +1,4 @@
-# `tree++` 0.6.0 option reference
+# `tree++` 1.0.0 option reference
 
 *[中文](./OPTIONS-zh.md)*
 

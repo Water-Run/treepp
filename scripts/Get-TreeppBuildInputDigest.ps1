@@ -5,7 +5,7 @@
     Computes the reproducible treepp release build-input digest.
 
 .DESCRIPTION
-    Hashes the HEAD Git blobs for tracked Cargo/build inputs using the 0.6.0
+    Hashes the HEAD Git blobs for tracked Cargo/build inputs using the 1.0.0
     release manifest algorithm. Reading blobs instead of checkout bytes makes
     the digest independent of core.autocrlf and other worktree conversions.
     Paths are strict UTF-8, normalized to '/', rejected if they contain a

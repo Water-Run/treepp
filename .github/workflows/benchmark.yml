@@ -46,8 +46,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $Digest -cnotmatch '^[0-9a-f]{64}$') {
             throw "build-input digest failed: '$Digest'"
           }
-          $EvidenceRoot = Join-Path $env:RUNNER_TEMP 'treepp-0.6.0-performance'
-          & ./scripts/benchmark-0.6.0.ps1 `
+          $EvidenceRoot = Join-Path $env:RUNNER_TEMP 'treepp-1.0.0-performance'
+          & ./scripts/benchmark-1.0.0.ps1 `
             -RepositoryRoot $env:GITHUB_WORKSPACE `
             -CandidateCheckpoint $Candidate `
             -BuildInputDigest $Digest `
@@ -60,7 +60,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: treepp-0.6.0-performance-${{ inputs.candidate_sha }}
-          path: ${{ runner.temp }}/treepp-0.6.0-performance/raw
+          name: treepp-1.0.0-performance-${{ inputs.candidate_sha }}
+          path: ${{ runner.temp }}/treepp-1.0.0-performance/raw
           if-no-files-found: warn
           retention-days: 30

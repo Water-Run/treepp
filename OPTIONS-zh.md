@@ -1,4 +1,4 @@
-# `tree++` 0.6.0 参数说明
+# `tree++` 1.0.0 参数说明
 
 *[English](./OPTIONS.md)*
 

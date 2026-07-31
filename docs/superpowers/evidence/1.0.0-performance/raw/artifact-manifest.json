@@ -1,0 +1,8 @@
+{
+  "schema": "treepp.benchmark.artifacts.v1",
+  "artifacts": {
+    "environment.json": "2ead51d02de78140c07e25b80dad59c1d547857f424c093810dff347bf825dca",
+    "gate-report.json": "10cda6c6d1f82c06df15b86b98afed6a915cf6ed07c071afdc98d94f83a522ab",
+    "samples.csv": "21dc8d263d4ce3deece216ed2de1872ecff7b0b47335224e95dc2356e25ee8ac"
+  }
+}

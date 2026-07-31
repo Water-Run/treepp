@@ -1,6 +1,6 @@
 [package]
 name = "treepp"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["WaterRun"]

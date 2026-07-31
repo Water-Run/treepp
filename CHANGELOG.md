@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.6.0
+## 1.0.0
+
+- Declared the first stable treepp release after the Windows-only behavior,
+  output schemas, error semantics, and compatibility scope were frozen.
 
 - Unified streaming and batch traversal around one ordered scanner, with
   `warn`, `strict`, and `ignore` error policies.

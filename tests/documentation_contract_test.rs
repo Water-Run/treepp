@@ -7,13 +7,33 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-const VERSION: &str = "0.6.0";
-const RELEASE_ASSET: &str = "treepp-v0.6.0-windows-x64.zip";
+const VERSION: &str = "1.0.0";
+const RELEASE_ASSET: &str = "treepp-v1.0.0-windows-x64.zip";
 
 fn repository_file(path: impl AsRef<Path>) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path);
     fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+}
+
+fn marked_performance_rows(document: &str) -> Vec<String> {
+    const START: &str = "<!-- treepp-performance-table:start -->";
+    const END: &str = "<!-- treepp-performance-table:end -->";
+    assert_eq!(document.matches(START).count(), 1);
+    assert_eq!(document.matches(END).count(), 1);
+    let start = document
+        .find(START)
+        .expect("performance table start marker")
+        + START.len();
+    let end = document[start..]
+        .find(END)
+        .map(|offset| start + offset)
+        .expect("performance table end marker");
+    document[start..end]
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -99,6 +119,8 @@ fn public_documents_do_not_restore_superseded_claims_or_side_effects() {
         for stale in [
             "tree++ version 0.5.0",
             "tree++ version 0.1.0",
+            "treepp 0.6.0",
+            "treepp-v0.6.0",
             "tree++.zip",
             "bit-for-bit",
             r"X:\__tree++__",
@@ -232,4 +254,61 @@ fn marked_readme_examples_execute_against_the_cargo_candidate() {
             }
         })
     );
+}
+
+#[test]
+fn readme_performance_tables_match_the_accepted_gate_report() {
+    let report: serde_json::Value = serde_json::from_str(&repository_file(
+        "docs/superpowers/evidence/1.0.0-performance/raw/gate-report.json",
+    ))
+    .expect("checked-in gate report must parse");
+    assert_eq!(report["schema"], "treepp.benchmark.gates.v1");
+    assert_eq!(report["passed"], true);
+
+    let cases = report["cases"]
+        .as_array()
+        .expect("gate report cases must be an array");
+    assert_eq!(cases.len(), 13);
+    let expected = cases
+        .iter()
+        .map(|case| {
+            let name = case["case"].as_str().expect("case name");
+            let baseline_ns = case["baseline_median_ns"]
+                .as_u64()
+                .expect("baseline median");
+            let candidate_ns = case["candidate_median_ns"]
+                .as_u64()
+                .expect("candidate median");
+            let baseline_peak = case["baseline_p95_peak_working_set_bytes"]
+                .as_u64()
+                .expect("baseline p95");
+            let candidate_peak = case["candidate_p95_peak_working_set_bytes"]
+                .as_u64()
+                .expect("candidate p95");
+            let gate = case["gate"].as_str().expect("gate name");
+            let passed = case["passed"].as_bool().expect("gate result");
+            let change = (candidate_ns as f64 / baseline_ns as f64 - 1.0) * 100.0;
+            let status = if gate == "observation_only" {
+                "observation"
+            } else if passed {
+                "pass"
+            } else {
+                "FAIL"
+            };
+            format!(
+                "| `{name}` | {:.3} | {:.3} | {change:+.1}% | {:.2} | {:.2} | {status} |",
+                baseline_ns as f64 / 1_000_000.0,
+                candidate_ns as f64 / 1_000_000.0,
+                baseline_peak as f64 / 1_048_576.0,
+                candidate_peak as f64 / 1_048_576.0,
+            )
+        })
+        .collect::<Vec<_>>();
+
+    for document in [
+        repository_file("README.md"),
+        repository_file("README-zh.md"),
+    ] {
+        assert_eq!(marked_performance_rows(&document), expected);
+    }
 }

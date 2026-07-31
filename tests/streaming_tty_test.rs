@@ -283,7 +283,7 @@ fn conpty_terminal_smoke_child() {
 }
 
 #[test]
-#[ignore = "manual 0.6.0 baseline/candidate ConPTY release evidence"]
+#[ignore = "manual 1.0.0 baseline/candidate ConPTY release evidence"]
 fn conpty_streaming_order_evidence() {
     let baseline = PathBuf::from(
         env::var_os("TREEPP_BASELINE_BIN")

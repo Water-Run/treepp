@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-    Collects reproducible treepp 0.6.0 release performance evidence.
+    Collects reproducible treepp 1.0.0 release performance evidence.
 
 .DESCRIPTION
     Builds the pinned 0.5.0 baseline and an exact candidate checkpoint in
@@ -196,7 +196,8 @@ function Write-TreeppUtf8 {
         [string] $Content
     )
 
-    [System.IO.File]::WriteAllText($LiteralPath, $Content, $Utf8NoBom)
+    $normalized = $Content.Replace("`r`n", "`n").Replace("`r", "`n")
+    [System.IO.File]::WriteAllText($LiteralPath, $normalized, $Utf8NoBom)
 }
 
 function Write-TreeppJson {
@@ -668,7 +669,7 @@ function Remove-TreeppBenchmarkSession {
             [System.StringComparison]::OrdinalIgnoreCase
         ) -or
         -not [System.IO.Path]::GetFileName($resolvedSession).StartsWith(
-            'treepp-0.6.0-benchmark-',
+            'treepp-1.0.0-benchmark-',
             [System.StringComparison]::Ordinal
         )
     ) {
@@ -767,7 +768,7 @@ elseif ($WhatIf) {
     throw 'WhatIf requires RepositoryRoot HEAD to equal CandidateCheckpoint.'
 }
 
-Write-Host "treepp 0.6.0 benchmark plan"
+Write-Host "treepp 1.0.0 benchmark plan"
 Write-Host "baseline commit:     $BaselineCommit"
 Write-Host "candidate checkpoint: $CandidateCheckpoint"
 Write-Host "build-input digest:   $BuildInputDigest"
@@ -808,7 +809,7 @@ foreach ($name in @(
 
 $sessionRoot = [System.IO.Path]::Combine(
     [System.IO.Path]::GetTempPath(),
-    "treepp-0.6.0-benchmark-$([Guid]::NewGuid().ToString('N'))"
+    "treepp-1.0.0-benchmark-$([Guid]::NewGuid().ToString('N'))"
 )
 [System.IO.Directory]::CreateDirectory($sessionRoot) | Out-Null
 $baselineWorktree = [System.IO.Path]::Combine($sessionRoot, 'baseline')
@@ -894,7 +895,7 @@ try {
     }
     if (
         [System.IO.File]::ReadAllText($versionBaselineOut, $Utf8NoBom) -ne "$ExpectedBaselineVersion`n" -or
-        [System.IO.File]::ReadAllText($versionCandidateOut, $Utf8NoBom) -ne "treepp 0.6.0`n" -or
+        [System.IO.File]::ReadAllText($versionCandidateOut, $Utf8NoBom) -ne "treepp 1.0.0`n" -or
         [System.IO.FileInfo]::new($versionBaselineErr).Length -ne 0 -or
         [System.IO.FileInfo]::new($versionCandidateErr).Length -ne 0
     ) {

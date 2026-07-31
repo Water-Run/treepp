@@ -1,0 +1,268 @@
+{
+  "schema": "treepp.benchmark.environment.v1",
+  "baseline_commit": "47f19fa110f6ba1d9671048a72d41fd281720e03",
+  "candidate_checkpoint": "19cc33f45eda6a5583aaad36d9a2286bcfaf2e6b",
+  "build_input_digest": "b6c69c4196a7a85b9e2618998eafa550e841b9b9952882c872b7e13fc3bd1d81",
+  "baseline_binary_sha256": "77e110cac620381fb64beb67e8c7df039d0d058b2fd97b52ba94077de311e4a3",
+  "candidate_binary_sha256": "c159bd2db262bbc1acddebaf79475d484685fdb138277ef16e5839d7894316a6",
+  "baseline_lockfile_sha256": "c62469ad37e99519c577e74914414c1b4c805074ae855f849ab65c0410155485",
+  "candidate_lockfile_sha256": "1f9b0e00c7ba0d6b98592059f9ec6d381a848c711fd05460288cac43d7ffc114",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: x86_64-pc-windows-msvc\nrelease: 1.95.0\nLLVM version: 22.1.2",
+  "os": "Microsoft Windows NT 10.0.26220.0",
+  "cpu": "Intel(R) Core(TM) i7-14650HX",
+  "memory_bytes": 42731429888,
+  "disk": "device=D:;filesystem=NTFS;size=1000186310656;free=161317298176",
+  "antivirus": "engine=1.1.26060.3008;realtime=True;signature=1.455.423.0",
+  "warmup_count": 2,
+  "sample_count_per_side": 20,
+  "portable_pty_version": "0.9.0",
+  "conpty_backend": "portable_pty::win::conpty::ConPtySystem",
+  "conpty_repetitions": 5,
+  "conpty_baseline_sentinel_observations": 0,
+  "conpty_candidate_sentinel_observations": 5,
+  "invariant_tests": [
+    "scan::batch::tests::disk_usage_depth_boundary_uses_no_hidden_nodes",
+    "scan::reader::tests::directory_reader_reads_once_and_statuses_each_retained_entry_once",
+    "scan::reader::tests::directory_reader_uses_only_exact_gitignore_name_independent_of_raw_order",
+    "scan::batch::tests::batch_counts_visible_nodes_during_ordered_construction"
+  ],
+  "workloads": [
+    {
+      "case": "streaming_core",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "51d77649bc07bbbef29babacbd5448ee5cfd368848ddef140d04a372ef93034e",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "batch_t1",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "1",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "77c1ee546c9a5b57713bca7756983c0f4f5fd9279d6e08eddb01bd260c24ed75",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "batch_t2",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "2",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "6c8e41c6ae593ec1d637f3c1d631d1d0e7794eed84cb2b62ef5c8953d5bd5d84",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "batch_t4",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "4",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "e0dfbf83896d73dc558709a2e7264013f179643fb12c33e966fb13956a17f763",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "batch_t8",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "8",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "2d7cb1610ebac762dd5bbc9375fde861e4a07de7244fb5d673aad3b1e1620b11",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "batch_t16",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "16",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "64f3a152a7dc01b0843f4c855027a41b49745fdb5249402d76245f5bebf4fbd9",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "batch_t32",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "32",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "b8f23e568525bd960bbd2a988a0245d7d78f04b11455df850f1f956e96c7498f",
+      "baseline_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "candidate_output_digest": "3d468d30033005fa64aef0767ba2e906e0400be681e5ede547b4d9642cfc46c6",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "disk_usage",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "8",
+        "/DU",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\core"
+      ],
+      "fixture_digest": "f9cdcf8449abe8a8056f92b19ada56bf970b6f09685a4c34d823c12779b929e4",
+      "workload_digest": "c2c692cbcb0d779179073b88108b4b04f132441e1d93ca3f572c6f727d1f8401",
+      "baseline_output_digest": "c17daea94cfbeb3966bac43219faf691be5457c180ff049f7b16a8d5a9fb5397",
+      "candidate_output_digest": "c17daea94cfbeb3966bac43219faf691be5457c180ff049f7b16a8d5a9fb5397",
+      "baseline_visible_node_count": 4288,
+      "candidate_visible_node_count": 4288
+    },
+    {
+      "case": "deep_disk_usage_level",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/B",
+        "/T",
+        "8",
+        "/DU",
+        "/L",
+        "1",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\deep-du"
+      ],
+      "fixture_digest": "34b3b91f16ea8c230ffe0b5f9fa1c5879b12203d34574b3887509bd674ed8844",
+      "workload_digest": "cc86e5d524eec232d9e5cf1f145e75d5164afa2d7bd15c1516c9321a0d2ab6e0",
+      "baseline_output_digest": "060f4dd1496828fbe6e0f6501ac8ae7880d94eac247a16febb16355967187e16",
+      "candidate_output_digest": "060f4dd1496828fbe6e0f6501ac8ae7880d94eac247a16febb16355967187e16",
+      "baseline_visible_node_count": 4,
+      "candidate_visible_node_count": 4
+    },
+    {
+      "case": "gitignore_dense",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "/B",
+        "/T",
+        "8",
+        "/G",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\gitignore"
+      ],
+      "fixture_digest": "a4a8d6e960c4b52ee593acbe297ab6367016f542f35f9f6ea2ddc8e862dd3d44",
+      "workload_digest": "a0d067896f69d6862da1104b5dd7a57bfb4c9fe8980d92c92950e0b6e374ed53",
+      "baseline_output_digest": "271f81eaad7d281564f600e71fc829ce5581a3818fa55c785a3eb74fc4ef03af",
+      "candidate_output_digest": "271f81eaad7d281564f600e71fc829ce5581a3818fa55c785a3eb74fc4ef03af",
+      "baseline_visible_node_count": 3457,
+      "candidate_visible_node_count": 3457
+    },
+    {
+      "case": "wide",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\wide"
+      ],
+      "fixture_digest": "43f942ab3442b4c8aba5d18e7c0f9b57bacee2493a6fc547a92090a7f0fdbf84",
+      "workload_digest": "ac5750fb987ffda48e01cd80c690392af64ad97c3c7845c11ced4c65f11ad6ec",
+      "baseline_output_digest": "26703f007b6e76d7bf339571b3b204f73b81d712cbb557e3dea393ddde47e579",
+      "candidate_output_digest": "26703f007b6e76d7bf339571b3b204f73b81d712cbb557e3dea393ddde47e579",
+      "baseline_visible_node_count": 2500,
+      "candidate_visible_node_count": 2500
+    },
+    {
+      "case": "deep",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\deep"
+      ],
+      "fixture_digest": "c11b7985ee16da24964d24d66e71493e189ca62d21741eec63e2919ae295d55e",
+      "workload_digest": "bb0dc58321b7d548815be9698798373d19f8938f7a10b62f2e22ab1da70af11f",
+      "baseline_output_digest": "58e6980526f83062e35581cf4dae1fd49687ba74029bc35472b432420d219894",
+      "candidate_output_digest": "58e6980526f83062e35581cf4dae1fd49687ba74029bc35472b432420d219894",
+      "baseline_visible_node_count": 40,
+      "candidate_visible_node_count": 40
+    },
+    {
+      "case": "many_small_files",
+      "arguments": [
+        "/NB",
+        "/NAE",
+        "/NI",
+        "/F",
+        "C:\\Users\\linzh\\AppData\\Local\\Temp\\treepp-1.0.0-benchmark-418ff2d3c8b64e7e8920100c0c3fbb73\\fixtures\\many"
+      ],
+      "fixture_digest": "37a1fe077dfbcf0c4cf8f8207dc39a1f953ca4e4708b9d37ff6dc183db5c89e3",
+      "workload_digest": "a453abef85edcf693d18fbed7ceb9a31e500209093e0c07f4acff387dac7d03a",
+      "baseline_output_digest": "e88369e66c78f2158f7d9ac38af34b575432263e04976abbda27dba6d8d87e93",
+      "candidate_output_digest": "e88369e66c78f2158f7d9ac38af34b575432263e04976abbda27dba6d8d87e93",
+      "baseline_visible_node_count": 10001,
+      "candidate_visible_node_count": 10001
+    }
+  ]
+}

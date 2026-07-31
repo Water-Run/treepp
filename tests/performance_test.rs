@@ -1,4 +1,4 @@
-//! Deterministic validation for externally collected 0.6.0 benchmark evidence.
+//! Deterministic validation for externally collected 1.0.0 benchmark evidence.
 //!
 //! Normal tests never time or launch child processes. PowerShell owns every
 //! timed process; this target validates raw samples, provenance, statistics,
@@ -668,6 +668,20 @@ where
     serde_json::from_slice(&bytes).map_err(|error| format!("parse '{}': {error}", path.display()))
 }
 
+fn validate_canonical_text_files(paths: &[&Path]) -> Result<(), String> {
+    for path in paths {
+        let bytes =
+            fs::read(path).map_err(|error| format!("read '{}': {error}", path.display()))?;
+        if bytes.contains(&b'\r') {
+            return Err(format!(
+                "'{}' must use canonical LF line endings before hashing",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_release_files(
     evidence_dir: &Path,
     baseline_bin: &Path,
@@ -692,6 +706,13 @@ fn validate_release_files(
     let environment_path = raw.join("environment.json");
     let report_path = raw.join("gate-report.json");
     let manifest_path = raw.join("artifact-manifest.json");
+
+    validate_canonical_text_files(&[
+        &samples_path,
+        &environment_path,
+        &report_path,
+        &manifest_path,
+    ])?;
 
     let samples = parse_samples_csv(
         &fs::read_to_string(&samples_path)
@@ -1173,7 +1194,81 @@ fn complete_raw_artifact_set_is_recomputed_and_validated() {
 }
 
 #[test]
-#[ignore = "manual 0.6.0 release evidence; validates files and never launches timed samples"]
+fn checked_in_1_0_0_release_evidence_is_complete_and_self_consistent() {
+    const CANDIDATE_CHECKPOINT: &str = "19cc33f45eda6a5583aaad36d9a2286bcfaf2e6b";
+    const BUILD_INPUT_DIGEST: &str =
+        "b6c69c4196a7a85b9e2618998eafa550e841b9b9952882c872b7e13fc3bd1d81";
+    const CANDIDATE_BINARY_SHA256: &str =
+        "c159bd2db262bbc1acddebaf79475d484685fdb138277ef16e5839d7894316a6";
+
+    let raw = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/superpowers/evidence/1.0.0-performance/raw");
+    let samples_path = raw.join("samples.csv");
+    let environment_path = raw.join("environment.json");
+    let report_path = raw.join("gate-report.json");
+    let manifest_path = raw.join("artifact-manifest.json");
+    validate_canonical_text_files(&[
+        &samples_path,
+        &environment_path,
+        &report_path,
+        &manifest_path,
+    ])
+    .expect("checked-in evidence must have canonical line endings");
+
+    let samples = parse_samples_csv(
+        &fs::read_to_string(&samples_path).expect("read checked-in benchmark samples"),
+    )
+    .expect("checked-in samples must parse");
+    validate_equal_workload(&samples).expect("checked-in samples must perform equal work");
+    assert_eq!(
+        samples.len(),
+        REQUIRED_CASES.len() * MIN_SAMPLES_PER_SIDE * 2
+    );
+
+    let environment: EnvironmentEvidence =
+        read_json(&environment_path).expect("read checked-in environment");
+    validate_environment(&environment, &samples)
+        .expect("checked-in environment must match every sample and workload");
+    assert_eq!(environment.candidate_checkpoint, CANDIDATE_CHECKPOINT);
+    assert_eq!(environment.build_input_digest, BUILD_INPUT_DIGEST);
+    assert_eq!(environment.candidate_binary_sha256, CANDIDATE_BINARY_SHA256);
+
+    let actual_report: GateReport = read_json(&report_path).expect("read checked-in gate report");
+    let expected_report =
+        evaluate_release_gates(&samples, actual_report.candidate_hidden_node_constructions)
+            .expect("recompute checked-in release gates");
+    assert_eq!(actual_report, expected_report);
+    assert!(
+        actual_report.passed,
+        "every checked-in release gate must pass"
+    );
+
+    let manifest: ArtifactManifest =
+        read_json(&manifest_path).expect("read checked-in artifact manifest");
+    assert_eq!(manifest.schema, ARTIFACT_MANIFEST_SCHEMA);
+    let expected_names = ["environment.json", "gate-report.json", "samples.csv"]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        manifest
+            .artifacts
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        expected_names
+    );
+    for (name, digest) in manifest.artifacts {
+        validate_lower_hex(&digest, 32, "artifact SHA-256").expect("manifest digest must be valid");
+        assert_eq!(
+            sha256_file(&raw.join(&name)).expect("hash checked-in raw artifact"),
+            digest,
+            "artifact hash mismatch for {name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual 1.0.0 release evidence; validates files and never launches timed samples"]
 fn validate_release_evidence() {
     let baseline_bin = env::var_os("TREEPP_BASELINE_BIN")
         .expect("TREEPP_BASELINE_BIN must identify the pinned baseline binary");

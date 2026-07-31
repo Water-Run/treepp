@@ -5,7 +5,7 @@
 `tree++` 仅支持 Windows。它保留系统 `tree.com` 熟悉的 CMD 参数和文本布局，
 并增加过滤、元数据、深度限制、并行批处理扫描以及机器可读输出。
 
-0.6.0 的主要能力：
+1.0.0 的主要能力：
 
 - 默认使用流式文本输出；批处理模式会在内存中构造完整结果，并启用并行扫描、
   目录累计大小和结构化格式。
@@ -33,7 +33,7 @@
 ## 安装
 
 从 [Releases](https://github.com/Water-Run/treepp/releases) 下载
-`treepp-v0.6.0-windows-x64.zip`，解压后将 `treepp.exe` 所在目录加入
+`treepp-v1.0.0-windows-x64.zip`，解压后将 `treepp.exe` 所在目录加入
 `PATH`。
 
 在 Windows Terminal 中执行：
@@ -45,7 +45,7 @@ treepp /V
 预期输出：
 
 ```text
-treepp 0.6.0
+treepp 1.0.0
 ```
 
 常用调用：
@@ -95,20 +95,41 @@ treepp -- -switch-like-directory
 
 ## 已验证的发布证据
 
-0.6.0 冻结候选在 13 个确定性 Windows 夹具上与上一发布版本执行字节级等价
-工作；每个版本和场景先预热 2 次，再采样 20 次，共得到 520 条计时样本。
-所有发布门槛均通过：
+冻结后的 1.0.0 候选版本与 0.5.0 在 13 个确定性 Windows 夹具上执行
+字节级等价的可见工作。每个版本和场景先预热 2 次，再按固定 ABBA/BAAB
+顺序采样 20 次，共接受 520 条样本。耗时取中位数，内存取最近秩 p95
+峰值工作集；负数表示更快。
 
-- 流式核心场景中位耗时高 2.8%，仍在 5% 上限内；
-- 所有受门槛约束的批处理线程数均在 5% 上限内，其中 T1 至 T8 快
-  2.6%–25.2%；
-- 深层 `/DU + /L` 快 31.8%，p95 峰值工作集低 63.5%，且深度外隐藏节点
-  构造数为 0；
-- `.gitignore` 密集场景快 36.5%。
+测试主机：Windows NT 10.0.26220.0、Intel Core i7-14650HX、39.8 GiB
+内存、NTFS、Rust 1.95.0，并开启 Microsoft Defender 实时保护。
 
-这些结果只描述已记录机器上的固定夹具，不代表所有文件系统或硬件。完整输入、
-观察型场景、520 条原始记录、环境、哈希和门槛判定见
-[0.6.0 性能证据](./docs/superpowers/evidence/0.6.0-performance/README.md)。
+<!-- treepp-performance-table:start -->
+| 场景 | 0.5.0 中位数 (ms) | 1.0.0 中位数 (ms) | 耗时变化 | 0.5.0 p95 (MiB) | 1.0.0 p95 (MiB) | 门禁 |
+|---|---:|---:|---:|---:|---:|---|
+| `streaming_core` | 47.378 | 47.393 | +0.0% | 4.54 | 4.68 | pass |
+| `batch_t1` | 66.424 | 48.610 | -26.8% | 6.46 | 6.74 | pass |
+| `batch_t2` | 49.563 | 38.416 | -22.5% | 6.70 | 6.91 | pass |
+| `batch_t4` | 41.477 | 36.331 | -12.4% | 6.79 | 6.86 | pass |
+| `batch_t8` | 37.975 | 29.962 | -21.1% | 7.06 | 7.79 | pass |
+| `batch_t16` | 39.435 | 29.970 | -24.0% | 7.87 | 9.47 | pass |
+| `batch_t32` | 24.175 | 23.348 | -3.4% | 8.25 | 12.11 | pass |
+| `disk_usage` | 23.739 | 24.829 | +4.6% | 7.36 | 8.55 | observation |
+| `deep_disk_usage_level` | 98.332 | 67.141 | -31.7% | 17.46 | 6.40 | pass |
+| `gitignore_dense` | 81.413 | 38.701 | -52.5% | 7.05 | 7.36 | pass |
+| `wide` | 274.411 | 277.115 | +1.0% | 7.70 | 10.64 | observation |
+| `deep` | 25.204 | 26.537 | +5.3% | 4.34 | 4.23 | observation |
+| `many_small_files` | 32.832 | 38.440 | +17.1% | 15.27 | 24.43 | observation |
+<!-- treepp-performance-table:end -->
+
+核心流式和批处理场景允许的中位数回退上限为 5%；
+`deep_disk_usage_level` 要求中位耗时至少下降 15%、p95 内存至少下降 20%，
+且隐藏节点构造数必须为 0；`gitignore_dense` 要求中位耗时至少下降 10%。
+标为 `observation` 的行不设发布阈值，也不作为性能承诺。
+
+这些数字只代表已记录机器上的固定夹具，不是对所有硬件的概括。完整样本、
+工作等价摘要、扫描不变量、ConPTY 观测、环境、二进制哈希、门禁结论和
+复现命令均已提交到
+[1.0.0 性能证据](./docs/superpowers/evidence/1.0.0-performance/README.md)。
 
 ## 结构化输出
 
@@ -123,7 +144,7 @@ treepp /B /F --format toml --output -
 结构化 stdout 永远只包含文档本身；扫描警告和文件写入成功通知写到 stderr。
 `--output -` 明确选择 stdout。`/SI` 只允许与真实文件目标组合。
 
-0.6.0 的 `treepp.pretty.v2` 是破坏性 schema 更新：
+1.0.0 的 `treepp.pretty.v2` 是破坏性 schema 更新：
 
 - 根和任意深度的子项都使用同一个递归 node 模型；
 - 文件 metadata 不再因所在深度或格式而丢失；
