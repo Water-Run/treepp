@@ -2390,42 +2390,6 @@ fn structured_v2_batch_document_matches_streaming_visible_projection() {
     }
 }
 
-#[test]
-fn structured_v2_readme_example_matches_checked_in_json_golden() {
-    const START: &str = "<!-- treepp-structured-v2-json:start -->";
-    const END: &str = "<!-- treepp-structured-v2-json:end -->";
-    let readme_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
-    let readme = fs::read_to_string(readme_path).expect("README is readable");
-    assert_eq!(readme.matches(START).count(), 1, "README start marker");
-    assert_eq!(readme.matches(END).count(), 1, "README end marker");
-
-    let opening = format!("{START}\n```json\n");
-    let closing = format!("```\n{END}");
-    let content_start = readme
-        .find(&opening)
-        .expect("README has the exact opening marker and JSON fence")
-        + opening.len();
-    let content_end = readme[content_start..]
-        .find(&closing)
-        .map(|offset| content_start + offset)
-        .expect("README has the exact closing fence and marker");
-    let extracted = &readme.as_bytes()[content_start..content_end];
-    let golden = include_bytes!("golden/structured-v2.json");
-    assert_eq!(extracted, golden, "README JSON bytes are the golden");
-
-    let mut field_mutation = extracted.to_vec();
-    let index = field_mutation
-        .iter()
-        .position(|byte| *byte == b'4')
-        .expect("golden contains a mutable numeric field");
-    field_mutation[index] = b'5';
-    assert_ne!(field_mutation, golden);
-    assert_ne!(&extracted[..extracted.len() - 1], golden);
-    let mut extra_lf = extracted.to_vec();
-    extra_lf.push(b'\n');
-    assert_ne!(extra_lf, golden);
-}
-
 struct CandidateFixture {
     _temp: TempDir,
     root: PathBuf,

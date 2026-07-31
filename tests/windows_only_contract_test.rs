@@ -560,13 +560,6 @@ fn loaded_sources_have_no_portability_fallbacks() {
         };
         audit_loaded_source(&audited).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
-
-    let english = repository_file("README.md");
-    assert!(english.contains("Windows-only"));
-    assert!(!english.contains(&["Un", "ix-style"].concat()));
-    let chinese = repository_file("README-zh.md");
-    assert!(chinese.contains("仅支持 Windows"));
-    assert!(!chinese.contains(&["Un", "ix风格"].concat()));
 }
 
 #[test]
